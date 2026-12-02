@@ -93,6 +93,17 @@ jobs:
       - name: Instalar dependencias con lockfile
         run: npm ci --legacy-peer-deps
 
+      - name: Materializar google-services.json si el secreto existe
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if test -n "${GOOGLE_SERVICES_JSON_BASE64}"; then
+            umask 077
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | base64 --decode > google-services.json
+            test -s google-services.json
+          fi
+
       - name: Generar proyecto Android con Expo CNG
         run: npx expo prebuild --platform android --clean --no-install
         env:
@@ -201,8 +212,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Borrar keystore temporal siempre
+      - name: Borrar keystore y credenciales temporales siempre
         if: always()
         run: |
-          rm -f "${RUNNER_TEMP}/unihome-upload.jks"
+          rm -f "${RUNNER_TEMP}/unihome-upload.jks" google-services.json
           test ! -e "${RUNNER_TEMP}/unihome-upload.jks"

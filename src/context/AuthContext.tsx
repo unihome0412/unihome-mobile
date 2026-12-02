@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { authApi, EliminarCuentaInput, LoginInput } from "../services/authApi";
+import { unregisterDevicePushToken } from "../services/pushNotifications";
 import { sessionStorage } from "../services/sessionStorage";
 
 /**
@@ -91,6 +92,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = useCallback(async () => {
     setStatus("Cerrando");
     try {
+      await unregisterDevicePushToken();
       await authApi.cerrarSesion();
     } finally {
       setUserEmail(null);
@@ -100,6 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const deleteAccount = useCallback(async (input: EliminarCuentaInput) => {
+    await unregisterDevicePushToken();
     await authApi.eliminarMiCuenta(input);
     setUserEmail(null);
     setSelectedUniversity(null);

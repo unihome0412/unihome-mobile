@@ -1,30 +1,92 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { ActivityIndicator, StatusBar, StyleSheet, Text, View } from "react-native";
-import { NavigationContainer } from "@react-navigation/native";
+import {
+  createNavigationContainerRef,
+  NavigationContainer,
+} from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import * as Notifications from "expo-notifications";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { AppDataProvider } from "./src/context/AppDataContext";
 import { AuthProvider, useAuth } from "./src/context/AuthContext";
+import {
+  configureForegroundPushBehavior,
+  parsePushNavigationTarget,
+  type PushNavigationTarget,
+  registerDevicePushToken,
+} from "./src/services/pushNotifications";
 import { WelcomeScreen } from "./src/screens/WelcomeScreen";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { RegisterScreen } from "./src/screens/RegisterScreen";
 import { ConfirmEmailScreen } from "./src/screens/ConfirmEmailScreen";
+import { ForgotPasswordScreen } from "./src/screens/ForgotPasswordScreen";
 import {
   DeleteAccountScreen,
   FirstEntryScreen,
   LegalScreen,
+  MyVerificationScreen,
 } from "./src/screens/FirstEntryScreens";
+import {
+  FavoritesScreen,
+  ListingDetailScreen,
+  ReportListingScreen,
+  ScheduleVisitScreen,
+} from "./src/screens/ListingDetailScreens";
+import {
+  PublishPropertyScreen,
+  PublishServicesScreen,
+  PublishTermsScreen,
+  PublishUnitScreen,
+  UnitPreviewScreen,
+  VerificationUploadScreen,
+} from "./src/screens/PublishFlowScreens";
+import {
+  AdminUniversitiesScreen,
+  AdminVerificationDetailScreen,
+  AdminVerificationListScreen,
+  ChangePasswordScreen,
+  EditProfileScreen,
+  HelpSupportScreen,
+  PreferencesScreen,
+} from "./src/screens/ProfileExtraScreens";
+import {
+  ChatThreadScreen,
+  NotificationsScreen,
+} from "./src/screens/ChatNotificationsScreens";
+import {
+  InviteTenantScreen,
+  JoinUnitScreen,
+  MyPropertiesScreen,
+  UnitManagementScreen,
+} from "./src/screens/PropertiesOccupancyScreens";
+import {
+  ConfigureRentScreen,
+  MyRentScreen,
+  RegisterPaymentScreen,
+  RentControlScreen,
+  RentSummaryScreen,
+} from "./src/screens/RentScreens";
+import {
+  AdminEditUserScreen,
+  AdminUsersScreen,
+  CreateRepairScreen,
+  LandlordPanelScreen,
+  UnitRepairsScreen,
+} from "./src/screens/RepairsAdminPanelScreens";
+import type { AdminCuentaResponse } from "./src/services/authApi";
 import { colors } from "./src/theme/tokens";
 
 /**
- * Mapa tipado de rutas de navegación para los flujos F01 (Registro y Confirmación),
- * F02 (Login y Sesión Persistente) y FT-06 (Recorrido Inicial Pos-Login).
+ * Mapa tipado de rutas de navegación para UniHome Móvil.
  */
 export type RootStackParamList = {
   Welcome: undefined;
+  GuestExplore: undefined;
   Login:
     | {
         prefillEmail?: string;
         confirmedMessage?: string;
+        guestIntent?: "detail" | "favorite";
       }
     | undefined;
   Register: undefined;
@@ -32,15 +94,184 @@ export type RootStackParamList = {
     correo: string;
     correoConfirmacionEnviado?: boolean;
   };
-  FirstEntry: undefined;
+  ForgotPassword:
+    | {
+        initialEmail?: string;
+      }
+    | undefined;
+  FirstEntry:
+    | {
+        initialTab?: "Explorar" | "Mensajes" | "Perfil";
+      }
+    | undefined;
+  ListingDetail: {
+    unitId: string;
+    universityName?: string;
+    initialNotice?: string;
+  };
+  Favorites: undefined;
+  ScheduleVisit: {
+    unitId: string;
+    unitName: string;
+    landlordName: string;
+  };
+  ReportListing: {
+    targetType?: string;
+    targetLabel: string;
+  };
+  PublishTerms: undefined;
+  PublishProperty: undefined;
+  PublishUnit: undefined;
+  PublishServices: undefined;
+  VerificationUpload:
+    | {
+        unitId?: string;
+        fromPublishFlow?: boolean;
+      }
+    | undefined;
+  UnitPreview: {
+    unitId: string;
+  };
+  MyVerification: undefined;
+  AdminUniversities: undefined;
+  AdminVerificationList: undefined;
+  AdminVerificationDetail: {
+    expedienteId: string;
+  };
+  EditProfile: undefined;
+  ChangePassword: undefined;
+  Preferences: undefined;
+  HelpSupport: undefined;
   DeleteAccount: undefined;
   Legal: undefined;
+  ChatThread: {
+    conversationId: string;
+    otherName?: string;
+    unitTitle?: string;
+    otherAccountId?: string;
+  };
+  Notifications: undefined;
+  MyProperties: undefined;
+  UnitManagement: {
+    unitId: string;
+    title?: string;
+  };
+  InviteTenant: {
+    unitId: string;
+    title?: string;
+  };
+  JoinUnit: undefined;
+  RentSummary:
+    | {
+        isApprovedLandlord?: boolean;
+        isLinkedTenant?: boolean;
+      }
+    | undefined;
+  MyRent: {
+    unitId: string;
+    periodo?: string;
+    title?: string;
+  };
+  ConfigureRent: {
+    unitId: string;
+    periodo?: string;
+    title?: string;
+  };
+  RentControl: {
+    unitId: string;
+    periodo?: string;
+    title?: string;
+  };
+  RegisterPayment: {
+    unitId: string;
+    periodo: string;
+    tenantAccountId: string;
+    tenantName?: string;
+    suggestedAmount?: number;
+  };
+  LandlordPanel: undefined;
+  UnitRepairs: {
+    unitId: string;
+    title?: string;
+    canUpdateStatus?: boolean;
+  };
+  CreateRepair: {
+    unitId: string;
+    title?: string;
+  };
+  AdminUsers: undefined;
+  AdminEditUser: {
+    account: AdminCuentaResponse;
+  };
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
+const navigationRef = createNavigationContainerRef<RootStackParamList>();
+
+configureForegroundPushBehavior();
+
+function navigateToPushTarget(target: PushNavigationTarget): void {
+  if (!navigationRef.isReady()) {
+    return;
+  }
+  if (target.screen === "ChatThread") {
+    navigationRef.navigate("ChatThread", target.params);
+    return;
+  }
+  if (target.screen === "ListingDetail") {
+    navigationRef.navigate("ListingDetail", target.params);
+    return;
+  }
+  navigationRef.navigate("Notifications");
+}
 
 const AppNavigator: React.FC = () => {
   const { status } = useAuth();
+  const isAuthenticated = status === "ConSesion" || status === "Renovando";
+  const pendingPushTargetRef = useRef<PushNavigationTarget | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated || process.env.NODE_ENV === "test") {
+      return;
+    }
+    void registerDevicePushToken();
+
+    if (pendingPushTargetRef.current && navigationRef.isReady()) {
+      const queued = pendingPushTargetRef.current;
+      pendingPushTargetRef.current = null;
+      navigateToPushTarget(queued);
+    } else if (typeof Notifications.getLastNotificationResponseAsync === "function") {
+      void Notifications.getLastNotificationResponseAsync()
+        .then((response) => {
+          const data = response?.notification.request.content.data as
+            | Record<string, unknown>
+            | undefined;
+          if (!data || Object.keys(data).length === 0) return;
+          navigateToPushTarget(parsePushNavigationTarget(data));
+        })
+        .catch(() => {});
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (process.env.NODE_ENV === "test") {
+      return;
+    }
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as
+        | Record<string, unknown>
+        | undefined;
+      const target = parsePushNavigationTarget(data);
+      if (isAuthenticated && navigationRef.isReady()) {
+        navigateToPushTarget(target);
+      } else {
+        pendingPushTargetRef.current = target;
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isAuthenticated]);
 
   // Mientras se verifica expo-secure-store y POST /api/v1/auth/refresh al arrancar (CM-13 / SES-07)
   if (status === "Restaurando") {
@@ -52,37 +283,143 @@ const AppNavigator: React.FC = () => {
     );
   }
 
-  const isAuthenticated = status === "ConSesion" || status === "Renovando";
-
   return (
-    <NavigationContainer>
+    <NavigationContainer ref={navigationRef}>
       <Stack.Navigator
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: colors.paper },
           animation: "slide_from_right",
+          animationDuration: 240,
         }}
       >
         {isAuthenticated ? (
           <>
             <Stack.Screen name="FirstEntry" component={FirstEntryScreen} />
-            <Stack.Screen name="DeleteAccount" component={DeleteAccountScreen} />
+            <Stack.Screen name="ListingDetail" component={ListingDetailScreen} />
+            <Stack.Screen
+              name="Favorites"
+              component={FavoritesScreen}
+              options={{ animation: "fade" }}
+            />
+            <Stack.Screen
+              name="ScheduleVisit"
+              component={ScheduleVisitScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen
+              name="ReportListing"
+              component={ReportListingScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen
+              name="PublishTerms"
+              component={PublishTermsScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen name="PublishProperty" component={PublishPropertyScreen} />
+            <Stack.Screen name="PublishUnit" component={PublishUnitScreen} />
+            <Stack.Screen name="PublishServices" component={PublishServicesScreen} />
+            <Stack.Screen name="VerificationUpload" component={VerificationUploadScreen} />
+            <Stack.Screen name="UnitPreview" component={UnitPreviewScreen} />
+            <Stack.Screen name="MyVerification" component={MyVerificationScreen} />
+            <Stack.Screen name="AdminUniversities" component={AdminUniversitiesScreen} />
+            <Stack.Screen
+              name="AdminVerificationList"
+              component={AdminVerificationListScreen}
+            />
+            <Stack.Screen
+              name="AdminVerificationDetail"
+              component={AdminVerificationDetailScreen}
+            />
+            <Stack.Screen name="EditProfile" component={EditProfileScreen} />
+            <Stack.Screen name="ChangePassword" component={ChangePasswordScreen} />
+            <Stack.Screen
+              name="Preferences"
+              component={PreferencesScreen}
+              options={{ animation: "fade" }}
+            />
+            <Stack.Screen
+              name="HelpSupport"
+              component={HelpSupportScreen}
+              options={{ animation: "fade" }}
+            />
+            <Stack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
+            <Stack.Screen
+              name="DeleteAccount"
+              component={DeleteAccountScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen name="ChatThread" component={ChatThreadScreen} />
+            <Stack.Screen
+              name="Notifications"
+              component={NotificationsScreen}
+              options={{ animation: "fade" }}
+            />
+            <Stack.Screen name="MyProperties" component={MyPropertiesScreen} />
+            <Stack.Screen name="UnitManagement" component={UnitManagementScreen} />
+            <Stack.Screen
+              name="InviteTenant"
+              component={InviteTenantScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen
+              name="JoinUnit"
+              component={JoinUnitScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen name="RentSummary" component={RentSummaryScreen} />
+            <Stack.Screen name="MyRent" component={MyRentScreen} />
+            <Stack.Screen
+              name="ConfigureRent"
+              component={ConfigureRentScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen name="RentControl" component={RentControlScreen} />
+            <Stack.Screen
+              name="RegisterPayment"
+              component={RegisterPaymentScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen name="LandlordPanel" component={LandlordPanelScreen} />
+            <Stack.Screen name="UnitRepairs" component={UnitRepairsScreen} />
+            <Stack.Screen
+              name="CreateRepair"
+              component={CreateRepairScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen name="AdminUsers" component={AdminUsersScreen} />
+            <Stack.Screen name="AdminEditUser" component={AdminEditUserScreen} />
             <Stack.Screen
               name="Legal"
               component={LegalScreen}
-              options={{ presentation: "modal" }}
+              options={{ presentation: "modal", animation: "fade_from_bottom" }}
             />
           </>
         ) : (
           <>
             <Stack.Screen name="Welcome" component={WelcomeScreen} />
-            <Stack.Screen name="Login" component={LoginScreen} />
-            <Stack.Screen name="Register" component={RegisterScreen} />
+            <Stack.Screen name="GuestExplore" component={FirstEntryScreen} />
+            <Stack.Screen
+              name="Login"
+              component={LoginScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
+            <Stack.Screen
+              name="Register"
+              component={RegisterScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
             <Stack.Screen name="ConfirmEmail" component={ConfirmEmailScreen} />
+            <Stack.Screen
+              name="ForgotPassword"
+              component={ForgotPasswordScreen}
+              options={{ animation: "fade_from_bottom" }}
+            />
             <Stack.Screen
               name="Legal"
               component={LegalScreen}
-              options={{ presentation: "modal" }}
+              options={{ presentation: "modal", animation: "fade_from_bottom" }}
             />
           </>
         )}
@@ -95,10 +432,12 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <SafeAreaView style={styles.safeArea} edges={["top", "bottom"]}>
-          <StatusBar barStyle="dark-content" />
-          <AppNavigator />
-        </SafeAreaView>
+        <AppDataProvider>
+          <SafeAreaView style={styles.safeArea} edges={["top", "bottom"]}>
+            <StatusBar barStyle="dark-content" />
+            <AppNavigator />
+          </SafeAreaView>
+        </AppDataProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );

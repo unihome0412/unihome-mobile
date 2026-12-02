@@ -1,6 +1,7 @@
-import React, { type ReactNode } from "react";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  Animated,
   Image,
   Pressable,
   StyleSheet,
@@ -10,7 +11,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
-import Svg, { Circle, Path, Rect } from "react-native-svg";
+import Svg, { Circle, G, Path, Rect, Text as SvgText } from "react-native-svg";
 import { colors } from "../theme/tokens";
 import logoWide from "../assets/unihome-logo-wide.png";
 
@@ -58,7 +59,11 @@ export type IconName =
   | "mail"
   | "verified"
   | "trash"
-  | "compass";
+  | "compass"
+  | "flag"
+  | "help"
+  | "phone"
+  | "sparkles";
 
 /**
  * Componente Icon portado desde Figma/src/ui.tsx a react-native-svg
@@ -67,17 +72,19 @@ export function Icon({
   name,
   size = 20,
   color = colors.ink,
+  filled = false,
 }: {
   name: IconName;
   size?: number;
   color?: string;
+  filled?: boolean;
 }) {
   const strokeProps = {
     stroke: color,
     strokeWidth: 1.9,
     strokeLinecap: "round" as const,
     strokeLinejoin: "round" as const,
-    fill: "none",
+    fill: "none" as const,
   };
 
   const renderPaths = (): ReactNode => {
@@ -349,7 +356,37 @@ export function Icon({
           <Path
             d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"
             {...strokeProps}
+            fill={filled ? color : "none"}
           />
+        );
+      case "flag":
+        return (
+          <>
+            <Path d="M5 21V4" {...strokeProps} />
+            <Path d="M5 4h12l-2 4 2 4H5" {...strokeProps} />
+          </>
+        );
+      case "help":
+        return (
+          <>
+            <Circle cx="12" cy="12" r="9" {...strokeProps} />
+            <Path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 1.5-2.5 2-2.5 3.5" {...strokeProps} />
+            <Path d="M12 16.5h.01" {...strokeProps} />
+          </>
+        );
+      case "phone":
+        return (
+          <Path
+            d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 3.1 5.2 2 2 0 0 1 5.1 3h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L9 11a16 16 0 0 0 4 4l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.9.6 2.9.7A2 2 0 0 1 22 16.9Z"
+            {...strokeProps}
+          />
+        );
+      case "sparkles":
+        return (
+          <>
+            <Path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z" {...strokeProps} />
+            <Path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" {...strokeProps} />
+          </>
         );
       case "mail":
         return (
@@ -712,6 +749,456 @@ export function inputStyle(hasError?: boolean): TextStyle {
   };
 }
 
+/**
+ * Selector de chips `Choice` fiel a Figma/src/App.tsx (líneas 457-489)
+ */
+export function Choice({
+  options,
+  value,
+  onChange,
+  help,
+}: {
+  options: string[];
+  value: string;
+  onChange: (option: string) => void;
+  help?: string;
+}) {
+  return (
+    <View style={styles.choiceContainer}>
+      <View style={styles.choiceWrap}>
+        {options.map((option) => {
+          const active = value === option;
+          return (
+            <Pressable
+              key={option}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => onChange(option)}
+              style={[
+                styles.choiceBtn,
+                active ? styles.choiceBtnActive : styles.choiceBtnInactive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.choiceText,
+                  active ? styles.choiceTextActive : styles.choiceTextInactive,
+                ]}
+              >
+                {option}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {help ? <Text style={styles.choiceHelp}>{help}</Text> : null}
+    </View>
+  );
+}
+
+export interface MapUniversityMarker {
+  id: string;
+  siglas: string;
+  nombre: string;
+  latitud: number;
+  longitud: number;
+  selected?: boolean;
+}
+
+export function latLngToTileXY(
+  lat: number,
+  lng: number,
+  zoomLevel = 15
+): { x: number; y: number } {
+  const n = Math.pow(2, zoomLevel);
+  const x = Math.floor(((lng + 180) / 360) * n);
+  const latRad = (lat * Math.PI) / 180;
+  const y = Math.floor(
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
+  );
+  return { x, y };
+}
+
+/**
+ * Mapa cartográfico interactivo del campus con mosaicos reales de calles (OpenStreetMap),
+ * soporte de pellizcar con dos dedos (Pinch-to-Zoom), arrastrar (pan), controles (+ / -),
+ * centrado animado (`animateToRegion`) y marcadores de universidades + alojamientos.
+ */
+export function CampusMap({
+  university,
+  onSelectCampus,
+  onMapInteract,
+  universityMarkers = [],
+  onSelectUniversityMarker,
+  centerCoord,
+  height = 280,
+  children,
+}: {
+  university: string;
+  onSelectCampus?: () => void;
+  onMapInteract?: () => void;
+  universityMarkers?: MapUniversityMarker[];
+  onSelectUniversityMarker?: (marker: MapUniversityMarker) => void;
+  centerCoord?: { latitud: number; longitud: number };
+  height?: number;
+  children?: ReactNode;
+}) {
+  const shortUni = university.split(" · ")[0] || university;
+  const [zoom, setZoom] = useState(1);
+  const [pan] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
+  const [scaleAnim] = useState(() => new Animated.Value(1));
+  const lastOffset = useRef({ x: 0, y: 0 });
+  const dragStart = useRef({ x: 0, y: 0 });
+  const zoomRef = useRef(1);
+  const pinchStartDist = useRef(0);
+  const pinchStartZoom = useRef(1);
+  const isPinching = useRef(false);
+
+  const effectiveLat = centerCoord?.latitud ?? 20.056;
+  const effectiveLng = centerCoord?.longitud ?? -99.342;
+  const tileZ = 15;
+  const centerTile = latLngToTileXY(effectiveLat, effectiveLng, tileZ);
+  const tileOffsets = [-1, 0, 1];
+
+  const animateToCenter = (nextZoom = 1.15) => {
+    lastOffset.current = { x: 0, y: 0 };
+    zoomRef.current = nextZoom;
+    setZoom(nextZoom);
+    Animated.parallel([
+      Animated.spring(pan, {
+        toValue: { x: 0, y: 0 },
+        useNativeDriver: true,
+        friction: 7,
+      }),
+      Animated.spring(scaleAnim, {
+        toValue: nextZoom,
+        useNativeDriver: true,
+        friction: 7,
+      }),
+    ]).start();
+  };
+
+  useEffect(() => {
+    lastOffset.current = { x: 0, y: 0 };
+    zoomRef.current = 1;
+    Animated.parallel([
+      Animated.spring(pan, {
+        toValue: { x: 0, y: 0 },
+        useNativeDriver: true,
+        friction: 7,
+      }),
+      Animated.spring(scaleAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        friction: 7,
+      }),
+    ]).start();
+  }, [university, effectiveLat, effectiveLng, pan, scaleAnim]);
+
+  const changeZoom = (delta: number) => {
+    onMapInteract?.();
+    setZoom((prev) => {
+      const next = Number(Math.max(0.85, Math.min(2.6, prev + delta)).toFixed(2));
+      zoomRef.current = next;
+      Animated.spring(scaleAnim, {
+        toValue: next,
+        useNativeDriver: true,
+        friction: 7,
+      }).start();
+      return next;
+    });
+  };
+
+  const getTouchDistance = (
+    touches: readonly { pageX: number; pageY: number }[]
+  ): number => {
+    if (touches.length < 2) return 0;
+    const dx = touches[1].pageX - touches[0].pageX;
+    const dy = touches[1].pageY - touches[0].pageY;
+    return Math.hypot(dx, dy);
+  };
+
+  const handleTouchStart = (
+    pageX: number,
+    pageY: number,
+    touches?: readonly { pageX: number; pageY: number }[]
+  ) => {
+    onMapInteract?.();
+    if (touches && touches.length >= 2) {
+      isPinching.current = true;
+      pinchStartDist.current = Math.max(10, getTouchDistance(touches));
+      pinchStartZoom.current = zoomRef.current;
+      return;
+    }
+    isPinching.current = false;
+    dragStart.current = { x: pageX, y: pageY };
+  };
+
+  const handleTouchMove = (
+    pageX: number,
+    pageY: number,
+    touches?: readonly { pageX: number; pageY: number }[]
+  ) => {
+    if (touches && touches.length >= 2) {
+      const dist = getTouchDistance(touches);
+      if (pinchStartDist.current <= 0) {
+        pinchStartDist.current = Math.max(10, dist);
+        pinchStartZoom.current = zoomRef.current;
+      }
+      const ratio = dist / pinchStartDist.current;
+      const nextZoom = Number(
+        Math.max(0.85, Math.min(2.6, pinchStartZoom.current * ratio)).toFixed(2)
+      );
+      isPinching.current = true;
+      zoomRef.current = nextZoom;
+      scaleAnim.setValue(nextZoom);
+      setZoom(nextZoom);
+      return;
+    }
+
+    if (isPinching.current) {
+      return;
+    }
+
+    const dx = pageX - dragStart.current.x;
+    const dy = pageY - dragStart.current.y;
+    if (Math.abs(dx) < 3 && Math.abs(dy) < 3) {
+      return;
+    }
+    const clampedX = Math.max(-150, Math.min(150, lastOffset.current.x + dx));
+    const clampedY = Math.max(-120, Math.min(120, lastOffset.current.y + dy));
+    pan.setValue({ x: clampedX, y: clampedY });
+  };
+
+  const handleTouchEnd = (
+    pageX: number,
+    pageY: number,
+    touches?: readonly { pageX: number; pageY: number }[]
+  ) => {
+    if (touches && touches.length > 0) {
+      return;
+    }
+    if (isPinching.current) {
+      isPinching.current = false;
+      pinchStartDist.current = 0;
+      return;
+    }
+    const dx = pageX - dragStart.current.x;
+    const dy = pageY - dragStart.current.y;
+    lastOffset.current = {
+      x: Math.max(-150, Math.min(150, lastOffset.current.x + dx)),
+      y: Math.max(-120, Math.min(120, lastOffset.current.y + dy)),
+    };
+  };
+
+  const blockPositions = [
+    [0, 0],
+    [85, 0],
+    [170, 0],
+    [255, 0],
+    [0, 70],
+    [85, 70],
+    [170, 70],
+    [255, 70],
+    [0, 140],
+    [85, 140],
+    [170, 140],
+    [255, 140],
+    [0, 210],
+    [85, 210],
+    [170, 210],
+    [255, 210],
+  ];
+
+  const markerSlots: [number, number][] = [
+    [10, 16],
+    [76, 16],
+    [10, 74],
+    [74, 74],
+  ];
+
+  return (
+    <View
+      style={[styles.campusMapRoot, { height }]}
+      onTouchStart={(e) =>
+        handleTouchStart(
+          e.nativeEvent.pageX,
+          e.nativeEvent.pageY,
+          e.nativeEvent.touches
+        )
+      }
+      onTouchMove={(e) =>
+        handleTouchMove(
+          e.nativeEvent.pageX,
+          e.nativeEvent.pageY,
+          e.nativeEvent.touches
+        )
+      }
+      onTouchEnd={(e) =>
+        handleTouchEnd(
+          e.nativeEvent.pageX,
+          e.nativeEvent.pageY,
+          e.nativeEvent.touches
+        )
+      }
+    >
+      <Animated.View
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            transform: [
+              { translateX: pan.x },
+              { translateY: pan.y },
+              { scale: scaleAnim },
+            ],
+          },
+        ]}
+      >
+        <Svg
+          viewBox="0 0 340 280"
+          preserveAspectRatio="xMidYMid slice"
+          style={StyleSheet.absoluteFill}
+          accessibilityLabel={`Mapa interactivo de ${university}`}
+        >
+          <Rect width="340" height="280" fill="#edf2eb" />
+          <G>
+            {blockPositions.map(([x, y]) => (
+              <G key={`${x}-${y}`}>
+                <Rect x={x + 7} y={y + 7} width="70" height="54" rx="7" fill="#dfe7df" />
+                <Rect x={x + 11} y={y + 11} width="26" height="22" rx="3" fill="#e9ede7" />
+                <Rect x={x + 44} y={y + 11} width="27" height="42" rx="3" fill="#e9ede7" />
+              </G>
+            ))}
+          </G>
+          <Path d="M-15 235 355 54" stroke="#c9ddd6" strokeWidth="43" fill="none" />
+          <Path d="M-15 235 355 54" stroke="#ffffff" strokeWidth="25" fill="none" />
+          <Path d="M110 -10 160 290" stroke="#ffffff" strokeWidth="18" fill="none" />
+          <Path d="M-5 82h350M-5 216h350" stroke="#ffffff" strokeWidth="12" fill="none" />
+          <Rect x="178" y="105" width="99" height="83" rx="12" fill="#bad7cd" />
+          <Rect x="197" y="121" width="62" height="50" rx="4" fill="#70b0a6" />
+          <SvgText x="24" y="78" fill="#61746b" fontSize="9" fontWeight="600">
+            Av. Universidad
+          </SvgText>
+          <SvgText x="177" y="233" fill="#61746b" fontSize="9" fontWeight="600">
+            Col. Universidad
+          </SvgText>
+        </Svg>
+
+        {/* Mosaicos cartográficos reales de calles (Esri World Street Map 3x3 sin clave ni marca de agua) */}
+        <View pointerEvents="none" style={styles.osmTileGridWrap}>
+          {tileOffsets.map((dy) => (
+            <View key={`row-${dy}`} style={styles.osmTileRow}>
+              {tileOffsets.map((dx) => {
+                const tx = centerTile.x + dx;
+                const ty = centerTile.y + dy;
+                return (
+                  <Image
+                    key={`tile-${tileZ}-${tx}-${ty}`}
+                    source={{
+                      uri: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${tileZ}/${ty}/${tx}`,
+                    }}
+                    style={styles.osmTileImg}
+                    resizeMode="cover"
+                  />
+                );
+              })}
+            </View>
+          ))}
+        </View>
+
+        {/* Pin principal de la Universidad activa */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Campus ${shortUni}`}
+          onPress={() => {
+            onMapInteract?.();
+            animateToCenter(1.2);
+            onSelectCampus?.();
+          }}
+          style={styles.campusPinWrap}
+        >
+          <View style={styles.campusLabelPill}>
+            <Text numberOfLines={1} style={styles.campusLabelText}>
+              {shortUni}
+            </Text>
+          </View>
+          <View style={styles.campusPinBadge}>
+            <Icon name="graduation" size={20} color="#ffffff" />
+          </View>
+        </Pressable>
+
+        {/* Marcadores de otras universidades del catálogo */}
+        {universityMarkers
+          .filter((u) => !u.selected)
+          .slice(0, 4)
+          .map((uni, idx) => {
+            const slot = markerSlots[idx % markerSlots.length];
+            return (
+              <Pressable
+                key={uni.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Seleccionar campus ${uni.siglas}`}
+                onPress={() => {
+                  onMapInteract?.();
+                  animateToCenter(1.15);
+                  onSelectUniversityMarker?.(uni);
+                }}
+                style={[
+                  styles.secondaryUniMarker,
+                  { left: `${slot[0]}%`, top: `${slot[1]}%` },
+                ]}
+              >
+                <Icon name="school" size={12} color={colors.coralDark} />
+                <Text numberOfLines={1} style={styles.secondaryUniMarkerText}>
+                  {uni.siglas}
+                </Text>
+              </Pressable>
+            );
+          })}
+
+        {children}
+      </Animated.View>
+
+      {/* Controles flotantes de Zoom y Centrado tipo Google Maps */}
+      <View style={styles.mapZoomControls}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Acercar mapa"
+          onPress={() => changeZoom(0.25)}
+          style={styles.mapZoomBtn}
+        >
+          <Text style={styles.mapZoomBtnText}>+</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Alejar mapa"
+          onPress={() => changeZoom(-0.25)}
+          style={styles.mapZoomBtn}
+        >
+          <Text style={styles.mapZoomBtnText}>−</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Centrar en universidad"
+          onPress={() => {
+            onMapInteract?.();
+            animateToCenter(1);
+          }}
+          style={styles.mapZoomBtn}
+        >
+          <Icon name="compass" size={14} color={colors.ink} />
+        </Pressable>
+      </View>
+
+      <View style={styles.mapInteractiveBadge}>
+        <Text style={styles.mapInteractiveBadgeText}>
+          Pellizca con 2 dedos o arrastra · {Math.round(zoom * 100)}%
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   buttonBase: {
     minHeight: 48,
@@ -891,5 +1378,167 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     lineHeight: 18,
     color: colors.slate500,
+  },
+  choiceContainer: {
+    marginTop: 4,
+  },
+  choiceWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  choiceBtn: {
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  choiceBtnActive: {
+    borderColor: colors.coralDark,
+    backgroundColor: colors.coralBadgeBg,
+  },
+  choiceBtnInactive: {
+    borderColor: colors.slate200,
+    backgroundColor: colors.white,
+  },
+  choiceText: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  choiceTextActive: {
+    color: colors.coralDark,
+  },
+  choiceTextInactive: {
+    color: colors.slate600,
+  },
+  choiceHelp: {
+    marginTop: 5,
+    fontSize: 11.5,
+    color: colors.slate500,
+  },
+  campusMapRoot: {
+    position: "relative",
+    width: "100%",
+    overflow: "hidden",
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "#dce7e3",
+    backgroundColor: "#edf2eb",
+  },
+  campusPinWrap: {
+    position: "absolute",
+    left: "47%",
+    top: "29%",
+    alignItems: "center",
+  },
+  campusLabelPill: {
+    borderRadius: 10,
+    backgroundColor: colors.white,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    shadowColor: "#0f172a",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 4,
+    elevation: 3,
+    maxWidth: 150,
+  },
+  campusLabelText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    color: colors.ink,
+  },
+  campusPinBadge: {
+    marginTop: 4,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    borderWidth: 3.5,
+    borderColor: colors.white,
+    backgroundColor: colors.coralDark,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#0f172a",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.2,
+    shadowRadius: 5,
+    elevation: 4,
+  },
+  secondaryUniMarker: {
+    position: "absolute",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    borderColor: colors.coralDark,
+    backgroundColor: colors.white,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    elevation: 3,
+    maxWidth: 110,
+  },
+  secondaryUniMarkerText: {
+    fontSize: 10.5,
+    fontWeight: "800",
+    color: colors.coralDeep,
+  },
+  mapZoomControls: {
+    position: "absolute",
+    right: 10,
+    top: 10,
+    gap: 6,
+  },
+  mapZoomBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: "rgba(255,255,255,0.94)",
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 3,
+  },
+  mapZoomBtnText: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: colors.ink,
+  },
+  mapInteractiveBadge: {
+    position: "absolute",
+    left: 10,
+    bottom: 8,
+    borderRadius: 8,
+    backgroundColor: "rgba(255,255,255,0.88)",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  mapInteractiveBadgeText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: colors.slate600,
+  },
+  osmTileGridWrap: {
+    position: "absolute",
+    left: "50%",
+    top: "50%",
+    width: 768,
+    height: 768,
+    marginLeft: -384,
+    marginTop: -384,
+    opacity: 0.92,
+  },
+  osmTileRow: {
+    flexDirection: "row",
+    width: 768,
+    height: 256,
+  },
+  osmTileImg: {
+    width: 256,
+    height: 256,
   },
 });

@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Button, Icon } from "../components/ui";
+import { sessionStorage } from "../services/sessionStorage";
 import { colors, fonts } from "../theme/tokens";
 import { RootStackParamList } from "../../App";
 import logoWide from "../assets/unihome-logo-wide.png";
@@ -71,7 +72,10 @@ export const WelcomeScreen: React.FC<Props> = ({ navigation }) => {
 
         <View style={styles.primaryActionWrap}>
           <Button
-            onPress={() => navigation.navigate("Register")}
+            onPress={() => {
+              sessionStorage.setPendingGuestIntent(null);
+              navigation.navigate("GuestExplore");
+            }}
             icon={<Icon name="chevron" size={18} color="#ffffff" />}
           >
             Explorar alojamientos
@@ -79,7 +83,10 @@ export const WelcomeScreen: React.FC<Props> = ({ navigation }) => {
         </View>
 
         <TouchableOpacity
-          onPress={() => navigation.navigate("Login")}
+          onPress={() => {
+            sessionStorage.setPendingGuestIntent(null);
+            navigation.navigate("Login");
+          }}
           style={styles.loginLinkBtn}
           activeOpacity={0.75}
         >

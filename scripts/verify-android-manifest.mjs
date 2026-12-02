@@ -28,6 +28,12 @@ const errors = [];
 const allowedPermissions = new Set([
   "android.permission.INTERNET",
   "android.permission.VIBRATE",
+  // Requerido por Android 13+ y expo-notifications para mostrar notificaciones push.
+  "android.permission.POST_NOTIFICATIONS",
+  // Requerido por expo-notifications / Firebase Cloud Messaging para entrega en segundo plano.
+  "android.permission.RECEIVE_BOOT_COMPLETED",
+  "android.permission.WAKE_LOCK",
+  "com.google.android.c2dm.permission.RECEIVE",
   // Expo SecureStore declara capacidades biométricas aunque la app no las invoque.
   "android.permission.USE_BIOMETRIC",
   "android.permission.USE_FINGERPRINT",

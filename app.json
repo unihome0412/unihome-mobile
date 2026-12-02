@@ -18,6 +18,11 @@
         "android.permission.WRITE_EXTERNAL_STORAGE"
       ]
     },
-    "plugins": ["expo-secure-store"]
+    "plugins": ["expo-secure-store", "expo-notifications"],
+    "extra": {
+      "eas": {
+        "projectId": "e15b1c0d-88be-4a58-926a-43384e05d3eb"
+      }
+    }
   }
 }
