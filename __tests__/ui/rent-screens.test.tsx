@@ -110,7 +110,7 @@ describe("Pruebas Unitarias del Módulo de Rentas y Cobranza (RentScreens UI)", 
     const navigation = createMockNavigation<"RentSummary">();
     const route = createMockRoute("RentSummary", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<RentSummaryScreen navigation={navigation} route={route} />);
     });
@@ -130,7 +130,7 @@ describe("Pruebas Unitarias del Módulo de Rentas y Cobranza (RentScreens UI)", 
       periodo: "2026-11",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<MyRentScreen navigation={navigation} route={route} />);
     });
@@ -156,7 +156,7 @@ describe("Pruebas Unitarias del Módulo de Rentas y Cobranza (RentScreens UI)", 
       periodo: "2026-11",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(
         <ConfigureRentScreen navigation={navigation} route={route} />
@@ -183,7 +183,7 @@ describe("Pruebas Unitarias del Módulo de Rentas y Cobranza (RentScreens UI)", 
       periodo: "2026-11",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<RentControlScreen navigation={navigation} route={route} />);
     });
@@ -203,7 +203,7 @@ describe("Pruebas Unitarias del Módulo de Rentas y Cobranza (RentScreens UI)", 
       suggestedAmount: 1500,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(
         <RegisterPaymentScreen navigation={navigation} route={route} />

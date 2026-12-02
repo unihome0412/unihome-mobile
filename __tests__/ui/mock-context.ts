@@ -2,23 +2,27 @@ import { REFERENCE_LISTINGS, REFERENCE_UNIVERSITIES } from "../../src/data/listi
 import type { MiPerfilResponse, MiPublicacionMapaResponse } from "../../src/services/authApi";
 
 export const mockProfile: MiPerfilResponse = {
-  id: "00000000-0000-0000-0000-000000000001",
   nombreCompleto: "Valeria Sánchez",
   correo: "valeria@alumno.buap.mx",
-  telefono: "2221234567",
-  rol: "Arrendador",
-  esAdmin: true,
-  creadoEnUtc: "2026-01-01T00:00:00Z",
+  fechaNacimiento: "2002-05-10",
+  genero: "Mujer",
+  universidadActual: {
+    id: "00000000-0000-0000-0000-000000000001",
+    nombreYCampus: "BUAP - Ciudad Universitaria",
+  },
+  etiquetaCuenta: "ConEspaciosPublicados",
+  vinculadoAUnidad: false,
+  puedePublicar: true,
 };
 
 export const mockMyMapPin: MiPublicacionMapaResponse = {
-  unidadId: "00000000-0000-0000-0000-000000000099",
-  titulo: "Mi Habitación en Renta",
-  estadoPublicacion: "EnRevision",
+  id: "00000000-0000-0000-0000-000000000099",
   latitud: 19.002,
   longitud: -98.201,
   precioMensualMxn: 3200,
-  expedienteAprobado: false,
+  tipoUnidad: "Habitacion",
+  etiqueta: "Tu espacio · En revisión",
+  estadoPublicacion: "EnRevision",
 };
 
 export const mockAuthValue = {
@@ -142,7 +146,7 @@ describe("Mocks de Contexto Global (AuthContext y AppDataContext)", () => {
   test("mockAppDataValue provee catálogos y estados de publicación", () => {
     expect(mockAppDataValue.listings.length).toBeGreaterThan(0);
     expect(mockAppDataValue.universities.length).toBeGreaterThan(0);
-    expect(mockAppDataValue.profile.rol).toBe("Arrendador");
+    expect(mockAppDataValue.profile.etiquetaCuenta).toBe("ConEspaciosPublicados");
   });
 });
 

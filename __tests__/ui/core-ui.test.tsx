@@ -7,7 +7,7 @@ import { REFERENCE_LISTINGS } from "../../src/data/listingsCatalog";
 
 describe("Pruebas Unitarias de Componentes UI Centrales (ui.tsx, ListingCard.tsx)", () => {
   test("Icon renderiza variantes de íconos correctamente sin fallos", () => {
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(
         <>
@@ -27,7 +27,7 @@ describe("Pruebas Unitarias de Componentes UI Centrales (ui.tsx, ListingCard.tsx
 
   test("Button renderiza variantes primary, secondary, ghost, danger y estados loading/disabled", () => {
     const onPressMock = jest.fn();
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
 
     act(() => {
       tree = renderer.create(
@@ -60,7 +60,7 @@ describe("Pruebas Unitarias de Componentes UI Centrales (ui.tsx, ListingCard.tsx
   });
 
   test("Note renderiza tonos slate, mint, gold y danger con y sin título", () => {
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
 
     act(() => {
       tree = renderer.create(
@@ -88,7 +88,7 @@ describe("Pruebas Unitarias de Componentes UI Centrales (ui.tsx, ListingCard.tsx
   test("Tag, Field, Choice, PageHeader y Row renderizan textos, subtítulos e íconos de forma accesible", () => {
     const onRowPress = jest.fn();
     const onChoicePress = jest.fn();
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
 
     act(() => {
       tree = renderer.create(
@@ -130,7 +130,7 @@ describe("Pruebas Unitarias de Componentes UI Centrales (ui.tsx, ListingCard.tsx
     const onPressMock = jest.fn();
     const onToggleFavMock = jest.fn();
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(
         <ListingCard

@@ -110,7 +110,7 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       otherName: "Fernando Soto",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<ChatThreadScreen navigation={navigation} route={route} />);
     });
@@ -168,7 +168,7 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
     const navigation = createMockNavigation<"JoinUnit">();
     const route = createMockRoute("JoinUnit", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<JoinUnitScreen navigation={navigation} route={route} />);
     });
@@ -224,7 +224,7 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       suggestedAmount: 1500,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(
         <RegisterPaymentScreen navigation={navigation} route={route} />
@@ -272,7 +272,7 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       title: "Depa 302",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<CreateRepairScreen navigation={navigation} route={route} />);
     });
@@ -402,7 +402,7 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
     const navigation = createMockNavigation<"AdminEditUser">();
     const route = createMockRoute("AdminEditUser", { account: acc });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(
         <AdminEditUserScreen navigation={navigation} route={route} />

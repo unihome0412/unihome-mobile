@@ -4,6 +4,6 @@
     "strict": true,
     "types": ["jest", "node"]
   },
-  "include": ["**/*"],
+  "include": ["**/*", "../src/assets/assets.d.ts"],
   "exclude": []
 }

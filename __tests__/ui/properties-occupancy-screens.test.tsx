@@ -96,7 +96,7 @@ describe("Pruebas Unitarias de Propiedades, Ocupación e Invitaciones (Propertie
     const navigation = createMockNavigation<"MyProperties">();
     const route = createMockRoute("MyProperties", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<MyPropertiesScreen navigation={navigation} route={route} />);
     });
@@ -112,7 +112,7 @@ describe("Pruebas Unitarias de Propiedades, Ocupación e Invitaciones (Propertie
     const navigation = createMockNavigation<"MyProperties">();
     const route = createMockRoute("MyProperties", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<MyPropertiesScreen navigation={navigation} route={route} />);
     });
@@ -131,7 +131,7 @@ describe("Pruebas Unitarias de Propiedades, Ocupación e Invitaciones (Propertie
       title: "Habitación #1 · Residencia San Manuel",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(
         <UnitManagementScreen navigation={navigation} route={route} />
@@ -153,7 +153,7 @@ describe("Pruebas Unitarias de Propiedades, Ocupación e Invitaciones (Propertie
       title: "Habitación #1",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<InviteTenantScreen navigation={navigation} route={route} />);
     });
@@ -167,7 +167,7 @@ describe("Pruebas Unitarias de Propiedades, Ocupación e Invitaciones (Propertie
     const navigation = createMockNavigation<"JoinUnit">();
     const route = createMockRoute("JoinUnit", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<JoinUnitScreen navigation={navigation} route={route} />);
     });

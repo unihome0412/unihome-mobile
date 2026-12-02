@@ -24,7 +24,7 @@ describe("Pruebas Unitarias de Pantallas de Autenticación (Auth Screens UI)", (
     const navigation = createMockNavigation<"Welcome">();
     const route = createMockRoute("Welcome", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<WelcomeScreen navigation={navigation} route={route} />);
     });
@@ -38,7 +38,7 @@ describe("Pruebas Unitarias de Pantallas de Autenticación (Auth Screens UI)", (
     const navigation = createMockNavigation<"Login">();
     const route = createMockRoute("Login", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<LoginScreen navigation={navigation} route={route} />);
     });
@@ -54,7 +54,7 @@ describe("Pruebas Unitarias de Pantallas de Autenticación (Auth Screens UI)", (
       confirmedMessage: "¡Correo confirmado exitosamente! Inicia sesión para continuar.",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<LoginScreen navigation={navigation} route={route} />);
     });
@@ -67,7 +67,7 @@ describe("Pruebas Unitarias de Pantallas de Autenticación (Auth Screens UI)", (
     const navigation = createMockNavigation<"Register">();
     const route = createMockRoute("Register", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<RegisterScreen navigation={navigation} route={route} />);
     });
@@ -83,7 +83,7 @@ describe("Pruebas Unitarias de Pantallas de Autenticación (Auth Screens UI)", (
       correoConfirmacionEnviado: true,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<ConfirmEmailScreen navigation={navigation} route={route} />);
     });
@@ -98,7 +98,7 @@ describe("Pruebas Unitarias de Pantallas de Autenticación (Auth Screens UI)", (
       initialEmail: "alumno@udlap.mx",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<ForgotPasswordScreen navigation={navigation} route={route} />);
     });

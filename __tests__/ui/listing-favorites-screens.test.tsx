@@ -23,17 +23,17 @@ const mockFichaResponse: UnidadFichaResponse = {
   fotoPrincipalUrl: null,
   galeriaFotos: [],
   precioMensualMxn: 3200,
-  tipoUnidad: "Individual",
+  tipoUnidad: "Habitacion",
   distanciaKm: 0.8,
   tiempoTraslado: "10 min a pie",
   paraQuien: "Mixto",
   arrendadorVerificado: true,
   esFavorito: true,
-  ocupacion: "Disponible",
+  ocupacion: "Individual",
   lugares: 1,
   tamanoM2: 18,
   bano: "Privado",
-  mobiliario: "Amueblada",
+  mobiliario: "Amueblado",
   serviciosIncluidos: ["WiFi", "Agua", "Luz"],
   serviciosAparte: [],
   tipoPropiedad: "Casa",
@@ -59,7 +59,7 @@ describe("Pruebas Unitarias de Pantallas de Detalle, Favoritos y Visitas (Listin
       universityName: "BUAP",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<ListingDetailScreen navigation={navigation} route={route} />);
     });
@@ -72,7 +72,7 @@ describe("Pruebas Unitarias de Pantallas de Detalle, Favoritos y Visitas (Listin
     const navigation = createMockNavigation<"Favorites">();
     const route = createMockRoute("Favorites", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<FavoritesScreen navigation={navigation} route={route} />);
     });
@@ -89,7 +89,7 @@ describe("Pruebas Unitarias de Pantallas de Detalle, Favoritos y Visitas (Listin
       landlordName: "Dra. Carmen Morales",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<ScheduleVisitScreen navigation={navigation} route={route} />);
     });
@@ -105,7 +105,7 @@ describe("Pruebas Unitarias de Pantallas de Detalle, Favoritos y Visitas (Listin
       targetLabel: "Suite San Manuel",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<ReportListingScreen navigation={navigation} route={route} />);
     });

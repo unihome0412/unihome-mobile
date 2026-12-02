@@ -50,7 +50,7 @@ const mockDetalleExpediente: ExpedienteDetalleResponse = {
   comprobanteUrlMiniatura: null,
   nombreOcrIne: "Inmobiliaria Express S.A.",
   nombreOcrComprobante: "Comisión Federal de Electricidad",
-  resultadoComparacionNombres: "Sospechoso",
+  resultadoComparacionNombres: "DiferenciaDetectada",
   indicadorEdicion: {
     detectado: true,
     disponible: true,
@@ -109,7 +109,7 @@ describe("Pruebas Unitarias de Pantallas de Administración (Admin Screens UI)",
     const navigation = createMockNavigation<"AdminUniversities">();
     const route = createMockRoute("AdminUniversities", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<AdminUniversitiesScreen navigation={navigation} route={route} />);
     });
@@ -122,7 +122,7 @@ describe("Pruebas Unitarias de Pantallas de Administración (Admin Screens UI)",
     const navigation = createMockNavigation<"AdminVerificationList">();
     const route = createMockRoute("AdminVerificationList", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<AdminVerificationListScreen navigation={navigation} route={route} />);
     });
@@ -137,7 +137,7 @@ describe("Pruebas Unitarias de Pantallas de Administración (Admin Screens UI)",
       expedienteId: "00000000-0000-0000-0000-000000000012",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(
         <AdminVerificationDetailScreen navigation={navigation} route={route} />

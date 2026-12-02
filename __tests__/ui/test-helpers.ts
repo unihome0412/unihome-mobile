@@ -35,7 +35,7 @@ export const createMockRoute = <T extends keyof RootStackParamList>(
     key: `${String(name)}-route-key`,
     name,
     params,
-  } as RouteProp<RootStackParamList, T>;
+  } as unknown as RouteProp<RootStackParamList, T>;
 };
 
 describe("Helpers de Navegación y Rutas para Pruebas UI", () => {

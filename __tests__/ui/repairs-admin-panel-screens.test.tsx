@@ -76,7 +76,7 @@ describe("Pruebas Unitarias de Panel, Reparaciones y Admin Usuarios (RepairsAdmi
     const navigation = createMockNavigation<"LandlordPanel">();
     const route = createMockRoute("LandlordPanel", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<LandlordPanelScreen navigation={navigation} route={route} />);
     });
@@ -96,7 +96,7 @@ describe("Pruebas Unitarias de Panel, Reparaciones y Admin Usuarios (RepairsAdmi
       canUpdateStatus: true,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<UnitRepairsScreen navigation={navigation} route={route} />);
     });
@@ -113,7 +113,7 @@ describe("Pruebas Unitarias de Panel, Reparaciones y Admin Usuarios (RepairsAdmi
       title: "Depa 302",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<CreateRepairScreen navigation={navigation} route={route} />);
     });
@@ -131,7 +131,7 @@ describe("Pruebas Unitarias de Panel, Reparaciones y Admin Usuarios (RepairsAdmi
     const navigation = createMockNavigation<"AdminUsers">();
     const route = createMockRoute("AdminUsers", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<AdminUsersScreen navigation={navigation} route={route} />);
     });
@@ -147,7 +147,7 @@ describe("Pruebas Unitarias de Panel, Reparaciones y Admin Usuarios (RepairsAdmi
       account: mockAdminAccount,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(
         <AdminEditUserScreen navigation={navigation} route={route} />

@@ -57,14 +57,14 @@ describe("Aislamiento estricto por rol y responsividad", () => {
   });
 
   it("UnitRepairsScreen: Arrendador NO ve 'Crear reporte de reparación', solo sus reparaciones pendientes", async () => {
-    const navigation = createMockNavigation();
+    const navigation = createMockNavigation<"UnitRepairs">();
     const route = createMockRoute("UnitRepairs", {
       unitId: "u-1",
       title: "Habitación #1",
       canUpdateStatus: true,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<UnitRepairsScreen navigation={navigation} route={route} />);
     });
@@ -87,14 +87,14 @@ describe("Aislamiento estricto por rol y responsividad", () => {
       },
     ]);
 
-    const navigation = createMockNavigation();
+    const navigation = createMockNavigation<"UnitRepairs">();
     const route = createMockRoute("UnitRepairs", {
       unitId: "u-1",
       title: "Habitación #1",
       canUpdateStatus: false,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<UnitRepairsScreen navigation={navigation} route={route} />);
     });
@@ -107,13 +107,13 @@ describe("Aislamiento estricto por rol y responsividad", () => {
   });
 
   it("RentSummaryScreen: Estudiante inquilino NO ve botón 'Mis propiedades' ni 'Unirme con código'", async () => {
-    const navigation = createMockNavigation();
+    const navigation = createMockNavigation<"RentSummary">();
     const route = createMockRoute("RentSummary", {
       isApprovedLandlord: false,
       isLinkedTenant: true,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<RentSummaryScreen navigation={navigation} route={route} />);
     });
@@ -127,13 +127,13 @@ describe("Aislamiento estricto por rol y responsividad", () => {
   });
 
   it("RentSummaryScreen: Arrendador aprobado ve 'Cobros' y 'Mis espacios' y NO ve 'Unirme con código'", async () => {
-    const navigation = createMockNavigation();
+    const navigation = createMockNavigation<"RentSummary">();
     const route = createMockRoute("RentSummary", {
       isApprovedLandlord: true,
       isLinkedTenant: false,
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<RentSummaryScreen navigation={navigation} route={route} />);
     });
@@ -159,13 +159,13 @@ describe("Aislamiento estricto por rol y responsividad", () => {
       await act(async () => {
         renderer.create(
           <LandlordPanelScreen
-            navigation={createMockNavigation()}
+            navigation={createMockNavigation<"LandlordPanel">()}
             route={createMockRoute("LandlordPanel", undefined)}
           />
         );
         renderer.create(
           <AdminUsersScreen
-            navigation={createMockNavigation()}
+            navigation={createMockNavigation<"AdminUsers">()}
             route={createMockRoute("AdminUsers", undefined)}
           />
         );

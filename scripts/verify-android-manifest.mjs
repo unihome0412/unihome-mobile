@@ -27,6 +27,7 @@ const android = appJson.android;
 const errors = [];
 const allowedPermissions = new Set([
   "android.permission.INTERNET",
+  "android.permission.ACCESS_NETWORK_STATE",
   "android.permission.VIBRATE",
   // Requerido por Android 13+ y expo-notifications para mostrar notificaciones push.
   "android.permission.POST_NOTIFICATIONS",

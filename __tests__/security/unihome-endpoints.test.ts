@@ -489,7 +489,6 @@ describe("Helpers y mapeadores de enums en listingsCatalog", () => {
 
     const favListing = mapFavoritoResponseToListing({
       unidadId: cardListing.id,
-      fechaGuardado: "2026-11-10",
       tarjeta: {
         id: cardListing.id,
         fotoPrincipalUrl: null,

@@ -55,7 +55,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"FirstEntry">();
     const route = createMockRoute("FirstEntry", { initialTab: "Explorar" });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
@@ -68,7 +68,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"FirstEntry">();
     const route = createMockRoute("FirstEntry", { initialTab: "Mensajes" });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
@@ -81,7 +81,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"FirstEntry">();
     const route = createMockRoute("FirstEntry", { initialTab: "Perfil" });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
@@ -94,7 +94,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"Legal">();
     const route = createMockRoute("Legal", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<LegalScreen navigation={navigation} route={route} />);
     });
@@ -107,7 +107,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"DeleteAccount">();
     const route = createMockRoute("DeleteAccount", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<DeleteAccountScreen navigation={navigation} route={route} />);
     });
@@ -120,7 +120,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"EditProfile">();
     const route = createMockRoute("EditProfile", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<EditProfileScreen navigation={navigation} route={route} />);
     });
@@ -133,7 +133,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"ChangePassword">();
     const route = createMockRoute("ChangePassword", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<ChangePasswordScreen navigation={navigation} route={route} />);
     });
@@ -146,7 +146,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"Preferences">();
     const route = createMockRoute("Preferences", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<PreferencesScreen navigation={navigation} route={route} />);
     });
@@ -159,7 +159,7 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     const navigation = createMockNavigation<"HelpSupport">();
     const route = createMockRoute("HelpSupport", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<HelpSupportScreen navigation={navigation} route={route} />);
     });

@@ -80,7 +80,7 @@ describe("Pruebas Unitarias de Chat 1 a 1 y Notificaciones (ChatThreadScreen & N
       otherAccountId: "acc-other",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<ChatThreadScreen navigation={navigation} route={route} />);
     });
@@ -105,7 +105,7 @@ describe("Pruebas Unitarias de Chat 1 a 1 y Notificaciones (ChatThreadScreen & N
       otherName: "Dra. Carmen Morales",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<ChatThreadScreen navigation={navigation} route={route} />);
     });
@@ -120,7 +120,7 @@ describe("Pruebas Unitarias de Chat 1 a 1 y Notificaciones (ChatThreadScreen & N
     const navigation = createMockNavigation<"Notifications">();
     const route = createMockRoute("Notifications", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<NotificationsScreen navigation={navigation} route={route} />);
     });
@@ -136,7 +136,7 @@ describe("Pruebas Unitarias de Chat 1 a 1 y Notificaciones (ChatThreadScreen & N
     const navigation = createMockNavigation<"Notifications">();
     const route = createMockRoute("Notifications", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<NotificationsScreen navigation={navigation} route={route} />);
     });

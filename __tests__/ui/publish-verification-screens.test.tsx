@@ -28,7 +28,7 @@ const mockPreviewData: UnidadVistaPreviaResponse = {
   id: "00000000-0000-0000-0000-000000000001",
   fotoPrincipalUrl: null,
   precioMensualPorLugarMxn: 3200,
-  tipoUnidad: "Individual",
+  tipoUnidad: "Habitacion",
   distanciaKm: 0.5,
   tiempoTraslado: "7 min a pie",
   paraQuien: "Mixto",
@@ -41,10 +41,15 @@ const mockExpedienteData: MiExpedienteResponse = {
   id: "00000000-0000-0000-0000-000000000088",
   folio: "EXP-2026-0088",
   estado: "EnRevision",
-  ineFrenteSubido: true,
-  ineReversoSubido: true,
-  comprobanteDomicilioSubido: true,
-  creadoEnUtc: "2026-01-01T00:00:00Z",
+  documentosRecibidos: {
+    ine: true,
+    comprobante: true,
+  },
+  revisionAutomaticaCompletada: true,
+  decisionPendiente: true,
+  fechaSolicitud: "2026-01-01T00:00:00Z",
+  avisoAlmacenamiento: "Documentos protegidos.",
+  decision: null,
 };
 
 jest.mock("../../src/services/authApi", () => {
@@ -72,7 +77,7 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
     const navigation = createMockNavigation<"PublishTerms">();
     const route = createMockRoute("PublishTerms", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<PublishTermsScreen navigation={navigation} route={route} />);
     });
@@ -85,7 +90,7 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
     const navigation = createMockNavigation<"PublishProperty">();
     const route = createMockRoute("PublishProperty", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<PublishPropertyScreen navigation={navigation} route={route} />);
     });
@@ -98,7 +103,7 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
     const navigation = createMockNavigation<"PublishUnit">();
     const route = createMockRoute("PublishUnit", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<PublishUnitScreen navigation={navigation} route={route} />);
     });
@@ -111,7 +116,7 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
     const navigation = createMockNavigation<"PublishServices">();
     const route = createMockRoute("PublishServices", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<PublishServicesScreen navigation={navigation} route={route} />);
     });
@@ -124,7 +129,7 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
     const navigation = createMockNavigation<"VerificationUpload">();
     const route = createMockRoute("VerificationUpload", { fromPublishFlow: true });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<VerificationUploadScreen navigation={navigation} route={route} />);
     });
@@ -139,7 +144,7 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
       unitId: "00000000-0000-0000-0000-000000000001",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<UnitPreviewScreen navigation={navigation} route={route} />);
     });
@@ -152,7 +157,7 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
     const navigation = createMockNavigation<"MyVerification">();
     const route = createMockRoute("MyVerification", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<MyVerificationScreen navigation={navigation} route={route} />);
     });

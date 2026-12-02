@@ -88,7 +88,7 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
       unitId: "old-unit",
     });
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<WelcomeScreen navigation={navigation} route={route} />);
     });
@@ -117,7 +117,7 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     const navigation = createMockNavigation<"GuestExplore">();
     const route = createMockRoute("GuestExplore", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
@@ -146,7 +146,7 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     const navigation = createMockNavigation<"GuestExplore">();
     const route = createMockRoute("GuestExplore", undefined);
 
-    let tree: renderer.ReactTestRenderer | null = null;
+    let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
