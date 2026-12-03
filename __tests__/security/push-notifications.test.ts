@@ -150,5 +150,36 @@ describe("Servicio de Notificaciones Push (Expo Push + FCM V1)", () => {
     expect(parsePushNavigationTarget(undefined)).toEqual({
       screen: "Notifications",
     });
+
+    expect(
+      parsePushNavigationTarget({
+        type: "repair",
+        unitId: "unit-10",
+        role: "owner",
+      })
+    ).toEqual({
+      screen: "UnitRepairs",
+      params: { unitId: "unit-10", canUpdateStatus: true },
+    });
+
+    expect(
+      parsePushNavigationTarget({
+        type: "renta",
+        unitId: "unit-10",
+        periodo: "2026-12",
+      })
+    ).toEqual({
+      screen: "MyRent",
+      params: { unitId: "unit-10", periodo: "2026-12" },
+    });
+
+    expect(
+      parsePushNavigationTarget({
+        type: "visita",
+      })
+    ).toEqual({
+      screen: "FirstEntry",
+      params: { initialTab: "Mensajes", initialSegment: "visitas" },
+    });
   });
 });

@@ -34,9 +34,12 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation, route }) => 
   const { status } = useAuth();
   const isAuthenticated = status === "ConSesion" || status === "Renovando";
 
-  const [step, setStep] = useState<"request" | "confirm">("request");
+  const initialToken = route.params?.token?.trim().slice(0, 128) ?? "";
+  const [step, setStep] = useState<"request" | "confirm">(
+    initialToken ? "confirm" : "request"
+  );
   const [email, setEmail] = useState(route.params?.initialEmail ?? "");
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(initialToken);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showNewPwd, setShowNewPwd] = useState(false);
@@ -143,6 +146,17 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation, route }) => 
     }
   };
 
+  const handleSafeBack = () => {
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+      return;
+    }
+    navigation.reset({
+      index: 0,
+      routes: [{ name: isAuthenticated ? "FirstEntry" : "Login" }],
+    });
+  };
+
   return (
     <KeyboardAvoidingView
       style={styles.flex}
@@ -156,7 +170,7 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation, route }) => 
         <PageHeader
           title="Recupera tu contraseña"
           subtitle="Solicita un código de recuperación y define tu nueva contraseña."
-          onBack={() => navigation.goBack()}
+          onBack={handleSafeBack}
         />
 
         <View style={styles.body}>
@@ -182,7 +196,7 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation, route }) => 
                 Tu contraseña se restableció correctamente. Todas tus sesiones anteriores fueron cerradas por seguridad.
               </Note>
               <View style={{ marginTop: 14 }}>
-                <Button onPress={() => navigation.goBack()}>Volver</Button>
+                <Button onPress={handleSafeBack}>Volver</Button>
               </View>
             </View>
           ) : step === "request" ? (

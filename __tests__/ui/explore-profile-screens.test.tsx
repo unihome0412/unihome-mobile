@@ -51,43 +51,52 @@ jest.mock("../../src/services/authApi", () => {
 });
 
 describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Profile Screens UI)", () => {
-  test("FirstEntryScreen renderiza pestaña de Explorar con mapa y lista de alojamientos", () => {
+  test("FirstEntryScreen renderiza pestaña de Explorar con mapa y lista de alojamientos", async () => {
     const navigation = createMockNavigation<"FirstEntry">();
     const route = createMockRoute("FirstEntry", { initialTab: "Explorar" });
 
     let tree!: renderer.ReactTestRenderer;
-    act(() => {
+    await act(async () => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
 
     expect(tree).not.toBeNull();
     expect(tree?.toJSON()).toBeDefined();
+    act(() => {
+      tree.unmount();
+    });
   });
 
-  test("FirstEntryScreen renderiza pestaña de Mensajes", () => {
+  test("FirstEntryScreen renderiza pestaña de Mensajes", async () => {
     const navigation = createMockNavigation<"FirstEntry">();
     const route = createMockRoute("FirstEntry", { initialTab: "Mensajes" });
 
     let tree!: renderer.ReactTestRenderer;
-    act(() => {
+    await act(async () => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
 
     expect(tree).not.toBeNull();
     expect(tree?.toJSON()).toBeDefined();
+    act(() => {
+      tree.unmount();
+    });
   });
 
-  test("FirstEntryScreen renderiza pestaña de Mi Perfil con accesos rápidos", () => {
+  test("FirstEntryScreen renderiza pestaña de Mi Perfil con accesos rápidos", async () => {
     const navigation = createMockNavigation<"FirstEntry">();
     const route = createMockRoute("FirstEntry", { initialTab: "Perfil" });
 
     let tree!: renderer.ReactTestRenderer;
-    act(() => {
+    await act(async () => {
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
 
     expect(tree).not.toBeNull();
     expect(tree?.toJSON()).toBeDefined();
+    act(() => {
+      tree.unmount();
+    });
   });
 
   test("LegalScreen renderiza términos y aviso de privacidad oficial", () => {

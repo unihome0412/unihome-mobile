@@ -106,4 +106,32 @@ describe("Pruebas Unitarias de Pantallas de Autenticación (Auth Screens UI)", (
     expect(tree).not.toBeNull();
     expect(tree?.toJSON()).toBeDefined();
   });
+
+  test("ForgotPasswordScreen abre directo en paso 'confirm' con token prellenado cuando llega por deep link (?token=...) y maneja volver sin stack previo", () => {
+    const navigation = createMockNavigation<"ForgotPassword">();
+    (navigation.canGoBack as jest.Mock).mockReturnValue(false);
+    const route = createMockRoute("ForgotPassword", {
+      token: "tok-deep-link-998877",
+    });
+
+    let tree!: renderer.ReactTestRenderer;
+    act(() => {
+      tree = renderer.create(<ForgotPasswordScreen navigation={navigation} route={route} />);
+    });
+
+    const tokenInput = tree.root.findByProps({
+      placeholder: "Token de recuperación",
+    });
+    expect(tokenInput.props.value).toBe("tok-deep-link-998877");
+
+    const backBtn = tree.root.findByProps({ accessibilityLabel: "Volver" });
+    act(() => {
+      backBtn.props.onPress();
+    });
+    expect(navigation.goBack).not.toHaveBeenCalled();
+    expect(navigation.reset).toHaveBeenCalledWith({
+      index: 0,
+      routes: [{ name: "Login" }],
+    });
+  });
 });

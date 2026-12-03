@@ -1330,7 +1330,12 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
           rentaTotalMxn: 9000,
           diaCorte: 5,
           fechaCorte: "2026-11-05",
-          conceptos: [{ nombre: 0, esFijo: true }],
+          conceptos: [
+            { nombre: "Renta", esFijo: true },
+            { nombre: "Mantenimiento", esFijo: true },
+            { nombre: "Luz", esFijo: true },
+            { nombre: "Gas", esFijo: true },
+          ],
           metodoDivision: null,
           cuotas: [],
           aviso: "Registro informativo.",
@@ -1343,7 +1348,12 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
           rentaTotalMxn: 9000,
           diaCorte: 5,
           fechaCorte: "2026-11-05",
-          conceptos: [{ nombre: 0, esFijo: true }],
+          conceptos: [
+            { nombre: "Renta", esFijo: true },
+            { nombre: "Mantenimiento", esFijo: true },
+            { nombre: "Luz", esFijo: true },
+            { nombre: "Gas", esFijo: true },
+          ],
           metodoDivision: "Igual",
           cuotas: [{ inquilinoAccountId: "acc-10", montoMxn: 4500 }],
           aviso: "División guardada.",
@@ -1372,7 +1382,7 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
               cuotaMxn: 4500,
               pagadoMxn: 4500,
               saldoMxn: 0,
-              estado: 2,
+              estado: "Registrado",
             },
           ],
           aviso: "Estado actualizado.",
@@ -1386,7 +1396,7 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
           cuotaMxn: 4500,
           pagadoMxn: 4500,
           saldoMxn: 0,
-          estado: 2,
+          estado: "Registrado",
           aviso: "Al corriente.",
         })
       )
@@ -1421,7 +1431,7 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
               cuotaMxn: 3200,
               pagadoMxn: 3200,
               saldoMxn: 0,
-              estado: 2,
+              estado: "Registrado",
             },
           ],
           aviso: "Resumen consolidado.",
@@ -1433,7 +1443,12 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
     const configured = await authApi.configurarRentaPeriodo("unit-1", "2026-11", {
       rentaTotalMxn: 9000,
       diaCorte: 5,
-      conceptos: [{ nombre: 0, esFijo: true }],
+      conceptos: [
+        { nombre: "Renta", esFijo: true },
+        { nombre: "Mantenimiento", esFijo: true },
+        { nombre: "Luz", esFijo: true },
+        { nombre: "Gas", esFijo: true },
+      ],
     });
     expect(configured.rentaTotalMxn).toBe(9000);
     expect(fetchMock.mock.calls[0][0]).toBe(`${API_BASE_URL}/api/v1/unidades/unit-1/renta/2026-11`);
@@ -1528,7 +1543,7 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
             unitId: "unit-1",
             titulo: "Fuga en lavabo",
             descripcion: "Gotea debajo del lavabo del baño",
-            estado: 0,
+            estado: "Pendiente",
             foto: null,
             reportadoPorAccountId: "acc-1",
             reportadoPorNombreCompleto: "Valeria Sánchez",
@@ -1545,7 +1560,7 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
             unitId: "unit-1",
             titulo: "Fuga en lavabo",
             descripcion: "Gotea debajo del lavabo del baño",
-            estado: 0,
+            estado: "Pendiente",
             foto: null,
             reportadoPorAccountId: "acc-1",
             reportadoPorNombreCompleto: "Valeria Sánchez",
@@ -1560,7 +1575,7 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
           unitId: "unit-1",
           titulo: "Fuga en lavabo",
           descripcion: "Gotea debajo del lavabo del baño",
-          estado: 1,
+          estado: "EnProceso",
           foto: null,
           reportadoPorAccountId: "acc-1",
           reportadoPorNombreCompleto: "Valeria Sánchez",
@@ -1632,12 +1647,12 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
     expect(listRep).toHaveLength(1);
     expect(fetchMock.mock.calls[4][0]).toBe(`${API_BASE_URL}/api/v1/unidades/unit-1/reparaciones`);
 
-    const updRep = await authApi.cambiarEstadoReparacionUnidad("unit-1", "rep-1", 1);
-    expect(updRep.estado).toBe(1);
+    const updRep = await authApi.cambiarEstadoReparacionUnidad("unit-1", "rep-1", "EnProceso");
+    expect(updRep.estado).toBe("EnProceso");
     expect(fetchMock.mock.calls[5][0]).toBe(
       `${API_BASE_URL}/api/v1/unidades/unit-1/reparaciones/rep-1/estado`
     );
-    expect(JSON.parse(fetchMock.mock.calls[5][1].body)).toEqual({ estado: 1 });
+    expect(JSON.parse(fetchMock.mock.calls[5][1].body)).toEqual({ estado: "EnProceso" });
 
     const resumen = await authApi.obtenerMiResumen();
     expect(resumen.reparacionesAbiertas).toBe(1);

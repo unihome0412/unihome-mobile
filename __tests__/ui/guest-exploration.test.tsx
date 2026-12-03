@@ -108,7 +108,7 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     expect(navigation.navigate).toHaveBeenCalledWith("GuestExplore");
   });
 
-  test("FirstEntryScreen en arranque en frío sin universidad previa abre directo el mapa y permite usar 'Cambiar'", () => {
+  test("FirstEntryScreen en arranque en frío sin universidad previa pide elegir universidad y con universidad muestra 'Cambiar' en amarillo pastel", () => {
     mockCurrentAuth = {
       ...mockCurrentAuth,
       selectedUniversity: null,
@@ -122,24 +122,96 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
       tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
     });
 
+    const initialText = collectAllText(tree!);
+    expect(initialText).toContain("¿Dónde vas a estudiar?");
+    expect(initialText).toContain("Selecciona tu universidad para ver espacios cercanos.");
+    expect(mockCurrentAuth.setSelectedUniversity).not.toHaveBeenCalled();
+
+    // Con universidad seleccionada, muestra el mapa y el botón "Cambiar" en amarillo pastel
+    mockCurrentAuth = {
+      ...mockCurrentAuth,
+      selectedUniversity: mockAuthValue.selectedUniversity,
+    };
+    act(() => {
+      tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
+    });
+
     const text = collectAllText(tree!);
     expect(text).toContain("CERCA DE TU CAMPUS");
     expect(text).toContain("Iniciar sesión");
-    expect(text).not.toContain("¿Dónde vas a estudiar?");
-    expect(mockCurrentAuth.setSelectedUniversity).toHaveBeenCalled();
 
-    // Tocar 'Cambiar' abre el selector de universidad y permite volver al mapa
     const changeBtns = tree!.root.findAll(
       (n) =>
         typeof n.props?.onPress === "function" &&
         n.findAll((c) => c.props?.children === "Cambiar").length > 0
     );
     expect(changeBtns.length).toBeGreaterThan(0);
+    const rawBtnStyle =
+      typeof changeBtns[changeBtns.length - 1].props.style === "function"
+        ? changeBtns[changeBtns.length - 1].props.style({ pressed: false })
+        : changeBtns[changeBtns.length - 1].props.style;
+    const flatBtnStyle = Object.assign(
+      {},
+      ...(Array.isArray(rawBtnStyle) ? rawBtnStyle.filter(Boolean) : [rawBtnStyle])
+    );
+    expect(flatBtnStyle.backgroundColor).toBe("#fff7df");
+
     act(() => {
       changeBtns[changeBtns.length - 1].props.onPress();
     });
 
-    expect(collectAllText(tree!)).toContain("¿Dónde vas a estudiar?");
+    expect(mockCurrentAuth.setSelectedUniversity).toHaveBeenCalledWith(null);
+    const afterChangeText = collectAllText(tree!);
+    expect(afterChangeText).toContain("¿Dónde vas a estudiar?");
+    expect(afterChangeText).toContain(
+      "Usar mi ubicación para ver universidades cercanas"
+    );
+
+    const nearbyBtn = tree!.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityLabel ===
+          "Usar mi ubicación para ver universidades cercanas"
+    );
+    expect(nearbyBtn.length).toBeGreaterThan(0);
+    act(() => {
+      nearbyBtn[0].props.onPress();
+    });
+    const afterNearbyText = collectAllText(tree!);
+    expect(afterNearbyText).toContain(
+      "La ubicación no está disponible aquí. Busca tu universidad por nombre, siglas o ciudad."
+    );
+    expect(
+      tree!.root.findAll(
+        (n) =>
+          n.props?.placeholder ===
+          "Busca tu universidad por siglas, nombre o ciudad..."
+      ).length
+    ).toBeGreaterThan(0);
+  });
+
+  test("FirstEntryScreen en modo invitado limpia selectedUniversity al tocar Inicio", () => {
+    const navigation = createMockNavigation<"GuestExplore">();
+    const route = createMockRoute("GuestExplore", undefined);
+
+    let tree!: renderer.ReactTestRenderer;
+    act(() => {
+      tree = renderer.create(<FirstEntryScreen navigation={navigation} route={route} />);
+    });
+
+    const backBtns = tree!.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityLabel === "Volver a bienvenida"
+    );
+    expect(backBtns.length).toBeGreaterThan(0);
+
+    act(() => {
+      backBtns[0].props.onPress();
+    });
+
+    expect(mockCurrentAuth.setSelectedUniversity).toHaveBeenCalledWith(null);
+    expect(navigation.navigate).toHaveBeenCalledWith("Welcome");
   });
 
   test("FirstEntryScreen en modo invitado oculta tabBar, muestra barra superior de acceso y guarda intención al abrir detalle o favorito", () => {
@@ -344,5 +416,97 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
       "ListingDetail",
       expect.anything()
     );
+  });
+
+  test("FirstEntryScreen en ConSesion persiste limpieza explícita tras pulsar Cambiar y no re-hidrata profile.universidadActual al re-montar hasta elegir una nueva", async () => {
+    const email = "persist@uttt.edu.mx";
+    const mockSetUni = jest.fn();
+    mockCurrentAuth = {
+      ...mockAuthValue,
+      status: "ConSesion",
+      userEmail: email,
+      selectedUniversity: mockAuthValue.selectedUniversity,
+      setSelectedUniversity: mockSetUni,
+    };
+    mockCurrentProfile = {
+      ...mockProfile,
+      correo: email,
+      universidadActual: {
+        id: "550e8400-e29b-41d4-a716-446655440000",
+        nombreYCampus: "UTTT · Tula de Allende",
+      },
+    };
+    await sessionStorage.setSelectedUniversity(null, email);
+
+    let firstTree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      firstTree = renderer.create(
+        <FirstEntryScreen
+          navigation={createMockNavigation<"FirstEntry">()}
+          route={createMockRoute("FirstEntry", undefined)}
+        />
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const changeBtns = firstTree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.findAll((c) => c.props?.children === "Cambiar").length > 0
+    );
+    expect(changeBtns.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      changeBtns[changeBtns.length - 1].props.onPress();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(mockSetUni).toHaveBeenCalledWith(null);
+    expect(await sessionStorage.isUniversityClearedByUser(email)).toBe(true);
+    act(() => {
+      firstTree.unmount();
+    });
+
+    // Simular re-montaje sin universidad seleccionada aunque profile.universidadActual siga poblado
+    mockSetUni.mockClear();
+    mockCurrentAuth = {
+      ...mockCurrentAuth,
+      selectedUniversity: null,
+    };
+
+    let remountTree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      remountTree = renderer.create(
+        <FirstEntryScreen
+          navigation={createMockNavigation<"FirstEntry">()}
+          route={createMockRoute("FirstEntry", undefined)}
+        />
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    expect(mockSetUni).not.toHaveBeenCalled();
+    expect(collectAllText(remountTree)).toContain("¿Dónde vas a estudiar?");
+
+    // Al elegir activamente BUAP se limpia el centinela y guarda la nueva universidad
+    const buapOption = remountTree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.findAll((c) => c.props?.children === "BUAP").length > 0
+    );
+    expect(buapOption.length).toBeGreaterThan(0);
+    await act(async () => {
+      buapOption[0].props.onPress();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(await sessionStorage.isUniversityClearedByUser(email)).toBe(false);
+    expect(mockSetUni).toHaveBeenCalledWith(
+      expect.objectContaining({ siglas: "BUAP" })
+    );
+
+    act(() => {
+      remountTree.unmount();
+    });
   });
 });

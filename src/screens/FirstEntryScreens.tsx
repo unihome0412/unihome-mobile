@@ -5,6 +5,7 @@ import {
   Image,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -16,6 +17,7 @@ import {
   View,
 } from "react-native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
+import logoWide from "../assets/unihome-logo-wide.png";
 import { ListingCard } from "../components/ListingCard";
 import {
   Button,
@@ -29,7 +31,20 @@ import {
   Row,
   Tag,
 } from "../components/ui";
-import { useAppData } from "../context/AppDataContext";
+import {
+  useAppData,
+} from "../context/AppDataContext";
+import {
+  buildSlotsByDayFromLegacy,
+  buildUpcomingVisitDates,
+  formatVisitScheduleSummary,
+  getSlotsForWeekday,
+  isVisitDateTimePast,
+  VISIT_AFTERNOON_SLOTS,
+  VISIT_MORNING_SLOTS,
+  VISIT_WEEKDAYS,
+  type WeekdayCode,
+} from "../utils/visitSchedule";
 import { SelectedUniversity, useAuth } from "../context/AuthContext";
 import {
   ACCOUNT_LABEL_TO_UI,
@@ -58,6 +73,24 @@ import { FavoritesContent } from "./ListingDetailScreens";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function distanceKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 export function latLngToMapPercent(
   latitud: number,
@@ -124,6 +157,9 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     toggleFavorite,
     ensureFavorite,
     visitRequests,
+    updateVisitRequestStatus,
+    isVisitSlotOccupied,
+    landlordVisitSchedule,
     termsAccepted,
   } = useAppData();
 
@@ -147,7 +183,12 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     profile?.puedePublicar !== false;
   const [activeTab, setActiveTab] = useState<
     "explorar" | "favoritos" | "espacios" | "cobros" | "mensajes" | "perfil"
-  >(isAdmin ? "perfil" : "explorar");
+  >(() => {
+    if (isAdmin) return "perfil";
+    if (!isGuest && route.params?.initialTab === "Mensajes") return "mensajes";
+    if (!isGuest && route.params?.initialTab === "Perfil") return "perfil";
+    return "explorar";
+  });
   const [tabFadeAnim] = useState(() => new Animated.Value(1));
   const [tabSlideAnim] = useState(() => new Animated.Value(0));
   const isFirstTabRender = useRef(true);
@@ -178,10 +219,21 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   }, [activeTab, tabFadeAnim, tabSlideAnim]);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
-  const lastSeenNotifTsRef = useRef<number>(0);
+  const [openRepairsBadgeCount, setOpenRepairsBadgeCount] = useState(0);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  const skipAutoHydrateRef = useRef(false);
   const [changingUni, setChangingUni] = useState(false);
   const [searchUni, setSearchUni] = useState("");
   const [uniDropdownOpen, setUniDropdownOpen] = useState(!selectedUniversity && !isGuest);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locatingUnis, setLocatingUnis] = useState(false);
+  const [locationHint, setLocationHint] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
   // Estado de Exploración (Mapa / Lista / Filtros)
@@ -197,12 +249,148 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   const [occupancyFilter, setOccupancyFilter] = useState("Todas");
   const [genderFilter, setGenderFilter] = useState("Todos");
   const [sortBy, setSortBy] = useState<SortOption>("Recomendados");
+  const [refreshingExploration, setRefreshingExploration] = useState(false);
+
+  const handleRefreshExploration = useCallback(async () => {
+    setRefreshingExploration(true);
+    try {
+      const uniId = selectedUniversity?.id;
+      await Promise.all([
+        refreshExploration(uniId ? { universidadId: uniId } : undefined),
+        !isGuest ? refreshMyMapPin() : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshingExploration(false);
+    }
+  }, [isGuest, refreshExploration, refreshMyMapPin, selectedUniversity?.id]);
 
   // Estado de Bandeja de Chat Real (GET /api/v1/conversaciones)
   const [conversations, setConversations] = useState<ConversacionResumenResponse[]>([]);
   const [loadingConversations, setLoadingConversations] = useState(false);
   const [refreshingConversations, setRefreshingConversations] = useState(false);
   const [conversationsError, setConversationsError] = useState<string | null>(null);
+  const [messagesSegment, setMessagesSegment] = useState<"chats" | "visitas">(
+    route.params?.initialSegment ?? "chats"
+  );
+  const [visitFilter, setVisitFilter] = useState<
+    "todas" | "por_confirmar" | "proximas" | "pasadas"
+  >("todas");
+  const [ownedUnitIds, setOwnedUnitIds] = useState<string[] | null>(null);
+  const [seenVisitSignatures, setSeenVisitSignatures] = useState<string[]>([]);
+  const [cancelModalVisit, setCancelModalVisit] = useState<{
+    reqKey: string;
+    unitId: string;
+    unitName: string;
+    day: string;
+    time: string;
+    requesterName?: string;
+    isLandlordVisit: boolean;
+    matchingConv?: ConversacionResumenResponse;
+  } | null>(null);
+  const [cancelReasonPreset, setCancelReasonPreset] = useState<
+    "Horario no disponible" | "Espacio ya ocupado" | "Otro"
+  >("Horario no disponible");
+  const [cancelReasonCustom, setCancelReasonCustom] = useState("");
+  const [proposeSlotModalVisit, setProposeSlotModalVisit] = useState<{
+    unitId: string;
+    unitName: string;
+    requesterName?: string;
+    matchingConv?: ConversacionResumenResponse;
+  } | null>(null);
+  const [proposedFechaIso, setProposedFechaIso] = useState("");
+  const [proposedSlot, setProposedSlot] = useState("");
+
+  useEffect(() => {
+    if (
+      isGuest ||
+      isAdmin ||
+      !(isApprovedLandlord || isReviewLandlord) ||
+      typeof authApi.listarMisPropiedades !== "function"
+    ) {
+      return;
+    }
+    let active = true;
+    Promise.resolve(authApi.listarMisPropiedades())
+      .then((propsList) => {
+        if (!active || !Array.isArray(propsList)) return;
+        const ids = propsList.flatMap((p) => p.habitaciones.map((r) => r.id));
+        setOwnedUnitIds(ids);
+      })
+      .catch(() => {
+        // Mantiene fallback si falla la red o en pruebas sin mock de mis-propiedades
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, isApprovedLandlord, isGuest, isReviewLandlord]);
+
+  const normalizedUserEmail = (userEmail ?? "").trim().toLowerCase();
+  const isLandlordView = isApprovedLandlord || isReviewLandlord;
+  const visibleVisitRequests = visitRequests.filter((v) => {
+    const reqEmail = (v.requesterEmail ?? "").trim().toLowerCase();
+    const isMyOwnRequest = Boolean(reqEmail) && reqEmail === normalizedUserEmail;
+    if (!isLandlordView) {
+      return isMyOwnRequest;
+    }
+    if (ownedUnitIds !== null) {
+      return ownedUnitIds.includes(v.id) || isMyOwnRequest;
+    }
+    return isMyOwnRequest;
+  });
+
+  useEffect(() => {
+    if (isGuest || isAdmin || typeof sessionStorage.getSeenVisitSignatures !== "function") {
+      return;
+    }
+    let active = true;
+    void sessionStorage.getSeenVisitSignatures(userEmail).then((sigs) => {
+      if (active) setSeenVisitSignatures(sigs);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, isGuest, userEmail]);
+
+  useEffect(() => {
+    if (
+      isGuest ||
+      isAdmin ||
+      isLandlordView ||
+      activeTab !== "mensajes" ||
+      messagesSegment !== "visitas"
+    ) {
+      return;
+    }
+    const updateSigs = visibleVisitRequests
+      .filter(
+        (v) =>
+          v.status === "Confirmada" ||
+          v.status === "Rechazada" ||
+          v.status === "Cancelada"
+      )
+      .map((v, idx) => `${v.requestId || `${v.id}-${idx}`}:${v.status}`);
+    if (updateSigs.length === 0) return;
+    const hasUnseen = updateSigs.some((s) => !seenVisitSignatures.includes(s));
+    if (!hasUnseen) return;
+    let active = true;
+    void sessionStorage.markVisitsSeen?.(updateSigs, userEmail).then(() => {
+      if (active) {
+        setSeenVisitSignatures((prev) => Array.from(new Set([...prev, ...updateSigs])));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    activeTab,
+    isAdmin,
+    isGuest,
+    isLandlordView,
+    messagesSegment,
+    seenVisitSignatures,
+    userEmail,
+    visibleVisitRequests,
+  ]);
 
   const loadConversations = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -226,44 +414,49 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     }
   }, []);
 
-  // Alertas y badge de mensajes/notificaciones nuevos en tiempo real (persistencia por conversación)
+  // Alertas y badge de mensajes/notificaciones/reparaciones en tiempo real
   const checkUnreadAlerts = useCallback(async () => {
     if (isAdmin || isGuest) return;
     try {
-      const [convs, notifs, readMap] = await Promise.all([
-        authApi.listarConversaciones().catch(() => [] as ConversacionResumenResponse[]),
-        authApi.listarNotificaciones().catch(() => []),
-        sessionStorage.getReadConversations(),
+      const [convs, notifs, metaMap, lastSeenNotifTs, resumenPanel] = await Promise.all([
+        Promise.resolve(authApi.listarConversaciones()).catch(
+          () => [] as ConversacionResumenResponse[]
+        ),
+        Promise.resolve(authApi.listarNotificaciones()).catch(() => []),
+        sessionStorage.getReadConversationsMeta(userEmail),
+        sessionStorage.getLastSeenNotificationsTs(userEmail),
+        isApprovedLandlord && typeof authApi.obtenerMiResumen === "function"
+          ? Promise.resolve(authApi.obtenerMiResumen()).catch(() => null)
+          : Promise.resolve(null),
       ]);
       const safeConvs = Array.isArray(convs) ? convs : [];
       const safeNotifs = Array.isArray(notifs) ? notifs : [];
+      if (!isMountedRef.current) return;
 
-      const unreadMsgs = safeConvs.filter((c) => {
-        if (!c.ultimoMensaje) return false;
-        if (
-          sessionStorage.isOwnLastMessage(
-            c.conversacionId,
-            c.ultimoMensaje,
-            c.ultimaActividad
-          )
-        ) {
-          return false;
-        }
-        const ts = Date.parse(c.ultimaActividad);
-        const lastReadTs = readMap[c.conversacionId] ?? 0;
-        return Number.isNaN(ts) ? lastReadTs === 0 : ts > lastReadTs + 1500;
-      }).length;
+      const unreadMsgs = safeConvs.filter((c) =>
+        sessionStorage.isConversationUnread(c, metaMap, userEmail)
+      ).length;
       setUnreadMessagesCount(unreadMsgs);
 
       const unreadNotifs = safeNotifs.filter((n) => {
         const ts = Date.parse(n.creadoEn);
-        return Number.isNaN(ts) ? lastSeenNotifTsRef.current === 0 : ts > lastSeenNotifTsRef.current;
+        return Number.isNaN(ts) ? lastSeenNotifTs === 0 : ts > lastSeenNotifTs;
       }).length;
       setUnreadNotificationsCount(unreadNotifs);
+
+      if (isApprovedLandlord) {
+        setOpenRepairsBadgeCount(
+          resumenPanel && typeof resumenPanel.reparacionesAbiertas === "number"
+            ? Math.max(0, resumenPanel.reparacionesAbiertas)
+            : 0
+        );
+      } else {
+        setOpenRepairsBadgeCount(0);
+      }
     } catch {
       // Silencioso en polling en segundo plano
     }
-  }, [isAdmin, isGuest]);
+  }, [isAdmin, isApprovedLandlord, isGuest, userEmail]);
 
   useEffect(() => {
     if (isAdmin || isGuest) return;
@@ -332,28 +525,16 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     let active = true;
     Promise.all([
       authApi.listarConversaciones(),
-      sessionStorage.getReadConversations(),
+      sessionStorage.getReadConversationsMeta(userEmail),
     ])
-      .then(([data, readMap]) => {
+      .then(([data, metaMap]) => {
         if (!active) return;
         const safe = Array.isArray(data) ? data : [];
         setConversations(safe);
         setConversationsError(null);
-        const unreadMsgs = safe.filter((c) => {
-          if (!c.ultimoMensaje) return false;
-          if (
-            sessionStorage.isOwnLastMessage(
-              c.conversacionId,
-              c.ultimoMensaje,
-              c.ultimaActividad
-            )
-          ) {
-            return false;
-          }
-          const ts = Date.parse(c.ultimaActividad);
-          const lastReadTs = readMap[c.conversacionId] ?? 0;
-          return Number.isNaN(ts) ? lastReadTs === 0 : ts > lastReadTs + 1500;
-        }).length;
+        const unreadMsgs = safe.filter((c) =>
+          sessionStorage.isConversationUnread(c, metaMap, userEmail)
+        ).length;
         setUnreadMessagesCount(unreadMsgs);
       })
       .catch((err) => {
@@ -370,16 +551,24 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     return () => {
       active = false;
     };
-  }, [activeTab]);
+  }, [activeTab, userEmail]);
 
   useEffect(() => {
     const unsubscribe = navigation.addListener("focus", () => {
-      const params = route.params as { initialTab?: "Explorar" | "Mensajes" | "Perfil" } | undefined;
+      const params = route.params as
+        | {
+            initialTab?: "Explorar" | "Mensajes" | "Perfil";
+            initialSegment?: "chats" | "visitas";
+          }
+        | undefined;
       const reqTab = params?.initialTab;
       if (reqTab === "Explorar") {
         setActiveTab("explorar");
       } else if (reqTab === "Mensajes" && !isGuest) {
         setActiveTab("mensajes");
+        if (params?.initialSegment) {
+          setMessagesSegment(params.initialSegment);
+        }
       } else if (reqTab === "Perfil" && !isGuest) {
         setActiveTab("perfil");
       }
@@ -394,26 +583,65 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     refreshUniversities(searchUni);
   }, [searchUni, refreshUniversities]);
 
-  // En modo invitado preselecciona la primera universidad activa para abrir el mapa directo (Figma App.tsx L1400),
-  // y si la universidad aún tenía un id demo (ej. "uttt"), actualiza automáticamente al UUID real de MongoDB.
+  // En ConSesion, restaura automáticamente la universidad desde el perfil del servidor o SecureStore (por correo),
+  // salvo que el usuario haya tocado explícitamente "Cambiar" sin elegir otra universidad.
+  // En modo invitado (SinSesion), nunca preselecciona universidad.
   useEffect(() => {
-    if (universities.length === 0) return;
-    if (isGuest && !selectedUniversity) {
-      const firstActive =
-        universities.find((u) => u.activa && UUID_REGEX.test(u.id)) ??
-        universities.find((u) => u.activa) ??
-        universities[0];
-      if (firstActive) {
-        setSelectedUniversity({
-          id: firstActive.id,
-          siglas: firstActive.siglas,
-          nombre: firstActive.nombre,
-          ciudad: firstActive.ciudad,
-        });
+    if (isGuest || isAdmin || selectedUniversity || skipAutoHydrateRef.current) return;
+    let active = true;
+    const hydrateUniversity = async () => {
+      const clearedByUser =
+        typeof sessionStorage.isUniversityClearedByUser === "function"
+          ? await sessionStorage.isUniversityClearedByUser(userEmail)
+          : false;
+      if (!active || clearedByUser || skipAutoHydrateRef.current) return;
+
+      if (profile?.universidadActual?.id) {
+        const match = universities.find((u) => u.id === profile.universidadActual?.id);
+        const rawLabel = profile.universidadActual.nombreYCampus || "";
+        const parts = rawLabel.split("·").map((s) => s.trim());
+        const hydrated: SelectedUniversity = match
+          ? {
+              id: match.id,
+              siglas: match.siglas,
+              nombre: match.nombre,
+              ciudad: match.ciudad,
+            }
+          : {
+              id: profile.universidadActual.id,
+              siglas: parts[0] || "Campus",
+              nombre: rawLabel || "Mi universidad",
+              ciudad: parts[1] || "",
+            };
+        if (!active || skipAutoHydrateRef.current) return;
+        setSelectedUniversity(hydrated);
+        setUniDropdownOpen(false);
+        void sessionStorage.setSelectedUniversity?.(hydrated, userEmail);
+        return;
       }
-      return;
-    }
-    if (!universitiesFromServer) return;
+      if (typeof sessionStorage.getSelectedUniversity !== "function") return;
+      const stored = await sessionStorage.getSelectedUniversity(userEmail);
+      if (!active || !stored || skipAutoHydrateRef.current) return;
+      setSelectedUniversity(stored);
+      setUniDropdownOpen(false);
+    };
+    void hydrateUniversity();
+    return () => {
+      active = false;
+    };
+  }, [
+    isAdmin,
+    isGuest,
+    profile?.universidadActual,
+    selectedUniversity,
+    setSelectedUniversity,
+    universities,
+    userEmail,
+  ]);
+
+  // Si la universidad seleccionada aún tenía un id demo (ej. "uttt"), actualiza automáticamente al UUID real de MongoDB.
+  useEffect(() => {
+    if (universities.length === 0 || !universitiesFromServer) return;
     if (selectedUniversity && !UUID_REGEX.test(selectedUniversity.id)) {
       const firstReal = universities.find((u) => u.activa && UUID_REGEX.test(u.id));
       if (firstReal) {
@@ -425,7 +653,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         });
       }
     }
-  }, [isGuest, selectedUniversity, setSelectedUniversity, universities, universitiesFromServer]);
+  }, [selectedUniversity, setSelectedUniversity, universities, universitiesFromServer]);
 
   // Al contar con un UUID válido de universidad, carga automáticamente los alojamientos reales en vivo.
   const selectedUniId = selectedUniversity?.id;
@@ -447,12 +675,17 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       nombre: uni.nombre,
       ciudad: uni.ciudad,
     };
+    skipAutoHydrateRef.current = false;
     setSelectedUniversity(selected);
     setChangingUni(false);
     setUniDropdownOpen(false);
+    setLocationHint(null);
     Keyboard.dismiss();
-    if (!isGuest && UUID_REGEX.test(uni.id)) {
-      void authApi.actualizarMiUniversidad(uni.id).catch(() => {});
+    if (!isGuest) {
+      void sessionStorage.setSelectedUniversity?.(selected, userEmail);
+      if (UUID_REGEX.test(uni.id)) {
+        void authApi.actualizarMiUniversidad(uni.id).catch(() => {});
+      }
     }
     refreshExploration({ universidadId: uni.id });
     if (!isGuest) {
@@ -515,6 +748,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
   const filteredListings = useMemo(() => {
     const copy = listings.filter((item) => {
+      if (item.status === "Ocupada") return false;
       if (maxPrice > 0 && item.price > maxPrice) return false;
       if (maxKm > 0 && item.km > maxKm) return false;
       if (occupancyFilter !== "Todas" && item.type !== occupancyFilter) return false;
@@ -529,7 +763,14 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       return [...copy].sort((a, b) => a.km - b.km);
     }
     return copy;
-  }, [listings, maxPrice, maxKm, occupancyFilter, genderFilter, sortBy]);
+  }, [
+    genderFilter,
+    listings,
+    maxKm,
+    maxPrice,
+    occupancyFilter,
+    sortBy,
+  ]);
 
   const selectedPinListing: ListingItem | undefined =
     (selectedPinCardListing && selectedPinCardListing.id === selectedPinId
@@ -538,16 +779,86 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     filteredListings.find((item) => item.id === selectedPinId) ??
     filteredListings[0];
 
+  const handleStartChangeUniversity = useCallback(() => {
+    skipAutoHydrateRef.current = true;
+    setSelectedUniversity(null);
+    setChangingUni(true);
+    setUniDropdownOpen(true);
+    setSearchUni("");
+    if (!isGuest) {
+      if (typeof sessionStorage.markUniversityClearedByUser === "function") {
+        void sessionStorage.markUniversityClearedByUser(userEmail);
+      } else {
+        void sessionStorage.setSelectedUniversity?.(null, userEmail);
+      }
+    }
+  }, [isGuest, setSelectedUniversity, userEmail]);
+
+  const handleUseLocationForNearbyUnis = useCallback(() => {
+    const geo = (
+      globalThis as {
+        navigator?: {
+          geolocation?: {
+            getCurrentPosition?: (
+              success: (pos: { coords: { latitude: number; longitude: number } }) => void,
+              error?: () => void,
+              options?: { enableHighAccuracy?: boolean; timeout?: number }
+            ) => void;
+          };
+        };
+      }
+    ).navigator?.geolocation;
+
+    if (!geo || typeof geo.getCurrentPosition !== "function") {
+      setLocationHint(
+        "La ubicación no está disponible aquí. Busca tu universidad por nombre, siglas o ciudad."
+      );
+      setUniDropdownOpen(true);
+      return;
+    }
+
+    setLocatingUnis(true);
+    setLocationHint(null);
+    geo.getCurrentPosition(
+      (pos) => {
+        if (!isMountedRef.current) return;
+        setUserCoords({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        });
+        setLocatingUnis(false);
+        setUniDropdownOpen(true);
+      },
+      () => {
+        if (!isMountedRef.current) return;
+        setLocatingUnis(false);
+        setLocationHint(
+          "No se concedió acceso a tu ubicación. Puedes buscar tu universidad manualmente arriba."
+        );
+        setUniDropdownOpen(true);
+      },
+      { enableHighAccuracy: false, timeout: 8000 }
+    );
+  }, []);
+
   const query = searchUni.trim().toLowerCase();
-  const filteredUnis = universities.filter(
-    (u) =>
-      u.activa &&
-      (!query ||
-        u.siglas.toLowerCase().includes(query) ||
-        u.nombre.toLowerCase().includes(query) ||
-        u.ciudad.toLowerCase().includes(query) ||
-        u.nombreYCampus.toLowerCase().includes(query))
-  );
+  const filteredUnis = universities
+    .filter(
+      (u) =>
+        u.activa &&
+        (!query ||
+          u.siglas.toLowerCase().includes(query) ||
+          u.nombre.toLowerCase().includes(query) ||
+          u.ciudad.toLowerCase().includes(query) ||
+          u.nombreYCampus.toLowerCase().includes(query))
+    )
+    .sort((a, b) => {
+      if (!userCoords) return 0;
+      return (
+        distanceKm(userCoords.lat, userCoords.lng, a.latitud, a.longitud) -
+        distanceKm(userCoords.lat, userCoords.lng, b.latitud, b.longitud)
+      );
+    });
 
   const renderUniversitySearchDropdown = () => (
     <View style={styles.uniSearchContainer}>
@@ -675,6 +986,55 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setChangingUni(false);
   };
 
+  const pendingVisitsBadgeCount = isLandlordView
+    ? visibleVisitRequests.filter((v) => {
+        const isOwned = ownedUnitIds !== null && ownedUnitIds.includes(v.id);
+        return (
+          isOwned &&
+          (v.status ?? "Pendiente") === "Pendiente" &&
+          !isVisitDateTimePast(v.fechaIso, v.time)
+        );
+      }).length
+    : visibleVisitRequests.filter((v, idx) => {
+        const st = v.status ?? "Pendiente";
+        if (st !== "Confirmada" && st !== "Rechazada" && st !== "Cancelada") {
+          return false;
+        }
+        const sig = `${v.requestId || `${v.id}-${idx}`}:${st}`;
+        return !seenVisitSignatures.includes(sig);
+      }).length;
+  const totalMessagesBadgeCount = unreadMessagesCount + pendingVisitsBadgeCount;
+
+  const renderNotificationsBellBtn = () => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        unreadNotificationsCount > 0
+          ? `Abrir notificaciones, ${unreadNotificationsCount} nuevas`
+          : "Abrir notificaciones"
+      }
+      onPress={() => {
+        void sessionStorage.markNotificationsSeen(Date.now(), userEmail);
+        setUnreadNotificationsCount(0);
+        navigation.navigate("Notifications");
+      }}
+      style={styles.notifIconBtn}
+    >
+      <View style={styles.tabIconWrap}>
+        <Icon name="bell" size={19} color={colors.ink} />
+        {unreadNotificationsCount > 0 ? (
+          <View style={styles.tabUnreadBadge}>
+            <Text style={styles.tabUnreadBadgeText}>
+              {unreadNotificationsCount > 9
+                ? "9+"
+                : String(unreadNotificationsCount)}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+
   const renderBottomTabBar = () => {
     if (isAdmin || isGuest) {
       return null;
@@ -725,7 +1085,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <>
           <TouchableOpacity
             accessibilityRole="tab"
-            accessibilityLabel="Espacios"
+            accessibilityLabel={
+              openRepairsBadgeCount > 0
+                ? `Espacios, ${openRepairsBadgeCount} reportes abiertos`
+                : "Espacios"
+            }
             accessibilityState={{
               selected: activeTab === "espacios" && !changingUni,
             }}
@@ -733,6 +1097,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             onPress={() => {
               ensureSelectedUniversity();
               setActiveTab("espacios");
+              void checkUnreadAlerts();
             }}
           >
             <View
@@ -743,15 +1108,24 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                   : null,
               ]}
             />
-            <Icon
-              name="building"
-              size={20}
-              color={
-                activeTab === "espacios" && !changingUni
-                  ? colors.coralDark
-                  : colors.slate
-              }
-            />
+            <View style={styles.tabIconWrap}>
+              <Icon
+                name="building"
+                size={20}
+                color={
+                  activeTab === "espacios" && !changingUni
+                    ? colors.coralDark
+                    : colors.slate
+                }
+              />
+              {openRepairsBadgeCount > 0 ? (
+                <View style={styles.tabUnreadBadge}>
+                  <Text style={styles.tabUnreadBadgeText}>
+                    {openRepairsBadgeCount > 9 ? "9+" : String(openRepairsBadgeCount)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
             <Text
               style={[
                 styles.tabLabel,
@@ -900,8 +1274,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       <TouchableOpacity
         accessibilityRole="tab"
         accessibilityLabel={
-          unreadMessagesCount > 0
-            ? `Mensajes, ${unreadMessagesCount} nuevos`
+          totalMessagesBadgeCount > 0
+            ? `Mensajes, ${totalMessagesBadgeCount} pendientes`
             : "Mensajes"
         }
         accessibilityState={{
@@ -931,10 +1305,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 : colors.slate
             }
           />
-          {unreadMessagesCount > 0 ? (
+          {totalMessagesBadgeCount > 0 ? (
             <View style={styles.tabUnreadBadge}>
               <Text style={styles.tabUnreadBadgeText}>
-                {unreadMessagesCount > 9 ? "9+" : String(unreadMessagesCount)}
+                {totalMessagesBadgeCount > 9 ? "9+" : String(totalMessagesBadgeCount)}
               </Text>
             </View>
           ) : null}
@@ -996,7 +1370,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   };
 
   // Pantalla de Selección de Universidad ("/universidad")
-  if (!isAdmin && ((!selectedUniversity && !isGuest) || changingUni)) {
+  if (!isAdmin && (!selectedUniversity || changingUni)) {
     const previewCampusName =
       selectedUniversity?.nombre ||
       filteredUnis[0]?.nombreYCampus ||
@@ -1008,14 +1382,33 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
     return (
       <View style={styles.screen}>
+        {!isGuest ? (
+          <View style={styles.globalTopBar}>
+            <Image
+              source={logoWide}
+              style={styles.globalTopLogo}
+              resizeMode="contain"
+            />
+            {renderNotificationsBellBtn()}
+          </View>
+        ) : null}
         <PageHeader
+          showBrandBar={isGuest}
           title="¿Dónde vas a estudiar?"
-          subtitle="Busca tu universidad o toca el mapa para explorar el campus."
+          subtitle={
+            isGuest
+              ? "Selecciona tu universidad para ver espacios cercanos."
+              : "Busca tu universidad o toca el mapa para explorar el campus."
+          }
           onBack={
-            changingUni && (selectedUniversity || isGuest)
+            changingUni && selectedUniversity
               ? () => setChangingUni(false)
               : isGuest
-                ? () => navigation.navigate("Welcome")
+                ? () => {
+                    setSelectedUniversity(null);
+                    setChangingUni(false);
+                    navigation.navigate("Welcome");
+                  }
                 : undefined
           }
         />
@@ -1025,6 +1418,24 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           keyboardShouldPersistTaps="handled"
         >
           {renderUniversitySearchDropdown()}
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Usar mi ubicación para ver universidades cercanas"
+            disabled={locatingUnis}
+            onPress={handleUseLocationForNearbyUnis}
+            style={styles.nearbyUniBtn}
+          >
+            <Icon name="pin" size={16} color={colors.coralDark} />
+            <Text style={styles.nearbyUniBtnText}>
+              {locatingUnis
+                ? "Buscando universidades cercanas..."
+                : "Usar mi ubicación para ver universidades cercanas"}
+            </Text>
+          </Pressable>
+          {locationHint ? (
+            <Text style={styles.nearbyUniHint}>{locationHint}</Text>
+          ) : null}
 
           <View style={styles.uniMapWrap}>
             <CampusMap
@@ -1106,6 +1517,16 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
   return (
     <View style={styles.screen}>
+      {!isGuest ? (
+        <View style={styles.globalTopBar}>
+          <Image
+            source={logoWide}
+            style={styles.globalTopLogo}
+            resizeMode="contain"
+          />
+          {renderNotificationsBellBtn()}
+        </View>
+      ) : null}
       <Animated.View
         style={[
           styles.flex,
@@ -1121,13 +1542,24 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           style={styles.flex}
           contentContainerStyle={styles.body}
           keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshingExploration}
+              onRefresh={() => void handleRefreshExploration()}
+              tintColor={colors.coral}
+            />
+          }
         >
           {isGuest ? (
             <View style={styles.guestTopBar}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Volver a bienvenida"
-                onPress={() => navigation.navigate("Welcome")}
+                onPress={() => {
+                  setSelectedUniversity(null);
+                  setChangingUni(false);
+                  navigation.navigate("Welcome");
+                }}
                 style={styles.guestBackBtn}
               >
                 <Icon name="arrow" size={17} color={colors.ink} />
@@ -1161,10 +1593,9 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               variant="secondary"
               size="sm"
               full={false}
-              onPress={() => {
-                setChangingUni(true);
-                setUniDropdownOpen(true);
-              }}
+              style={styles.changeCampusBtn}
+              textStyle={styles.changeCampusBtnText}
+              onPress={handleStartChangeUniversity}
             >
               Cambiar
             </Button>
@@ -1645,176 +2076,620 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                   : "Conversaciones directas con arrendadores y seguimiento de visitas."}
               </Text>
             </View>
+          </View>
+
+          {/* Segmented Control Chats | Visitas */}
+          <View style={[styles.segmented, { marginBottom: 14 }]}>
             <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                unreadNotificationsCount > 0
-                  ? `Abrir notificaciones, ${unreadNotificationsCount} nuevas`
-                  : "Abrir notificaciones"
-              }
-              onPress={() => {
-                lastSeenNotifTsRef.current = Date.now();
-                setUnreadNotificationsCount(0);
-                navigation.navigate("Notifications");
-              }}
-              style={styles.notifIconBtn}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: messagesSegment === "chats" }}
+              onPress={() => setMessagesSegment("chats")}
+              style={[
+                styles.segmentBtn,
+                messagesSegment === "chats" ? styles.segmentBtnActive : null,
+              ]}
             >
-              <View style={styles.tabIconWrap}>
-                <Icon name="bell" size={20} color={colors.ink} />
-                {unreadNotificationsCount > 0 ? (
-                  <View style={styles.tabUnreadBadge}>
-                    <Text style={styles.tabUnreadBadgeText}>
-                      {unreadNotificationsCount > 9
-                        ? "9+"
-                        : String(unreadNotificationsCount)}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
+              <Icon
+                name="chat"
+                size={15}
+                color={messagesSegment === "chats" ? colors.white : colors.slate600}
+              />
+              <Text
+                style={[
+                  styles.segmentText,
+                  messagesSegment === "chats" ? styles.segmentTextActive : null,
+                ]}
+              >
+                Chats ({conversations.length})
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: messagesSegment === "visitas" }}
+              onPress={() => setMessagesSegment("visitas")}
+              style={[
+                styles.segmentBtn,
+                messagesSegment === "visitas" ? styles.segmentBtnActive : null,
+              ]}
+            >
+              <Icon
+                name="calendar"
+                size={15}
+                color={messagesSegment === "visitas" ? colors.white : colors.slate600}
+              />
+              <Text
+                style={[
+                  styles.segmentText,
+                  messagesSegment === "visitas" ? styles.segmentTextActive : null,
+                ]}
+              >
+                Visitas ({visibleVisitRequests.length})
+              </Text>
+              {pendingVisitsBadgeCount > 0 ? (
+                <View
+                  style={{
+                    minWidth: 18,
+                    height: 18,
+                    borderRadius: 9,
+                    paddingHorizontal: 5,
+                    backgroundColor:
+                      messagesSegment === "visitas" ? colors.white : colors.coral,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    marginLeft: 4,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: "800",
+                      color:
+                        messagesSegment === "visitas" ? colors.coralDark : colors.white,
+                    }}
+                  >
+                    {String(pendingVisitsBadgeCount)}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
           </View>
 
-          {conversationsError ? (
-            <View style={{ marginBottom: 14 }}>
-              <Note tone="danger" title="Error al cargar conversaciones">
-                {conversationsError}
-              </Note>
-            </View>
-          ) : null}
-
-          {loadingConversations ? (
-            <View style={styles.uniDropdownLoading}>
-              <ActivityIndicator size="large" color={colors.coral} />
-              <Text style={styles.uniDropdownLoadingText}>
-                Cargando conversaciones...
-              </Text>
-            </View>
-          ) : conversations.length === 0 ? (
-            <View style={[styles.emptyCard, { marginBottom: 18 }]}>
-              <Icon name="chat" size={28} color={colors.coralDark} />
-              <Text style={styles.emptyTitle}>Aún no tienes conversaciones</Text>
-              <Text style={styles.emptySub}>
-                {isApprovedLandlord
-                  ? "Cuando un estudiante te escriba desde alguno de tus alojamientos, la conversación aparecerá aquí."
-                  : 'Explora un alojamiento cercano a tu universidad y toca "Mensaje al arrendador" para iniciar un chat directo.'}
-              </Text>
-              {!isApprovedLandlord ? (
-                <Button
-                  size="sm"
-                  full={false}
-                  onPress={() => setActiveTab("explorar")}
-                >
-                  Explorar alojamientos
-                </Button>
+          {messagesSegment === "chats" ? (
+            <>
+              {conversationsError ? (
+                <View style={{ marginBottom: 14, gap: 10 }}>
+                  <Note tone="danger" title="Error al cargar conversaciones">
+                    {conversationsError}
+                  </Note>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    full={false}
+                    onPress={() => void loadConversations(false)}
+                  >
+                    Reintentar
+                  </Button>
+                </View>
               ) : null}
-            </View>
+
+              {loadingConversations ? (
+                <View style={styles.uniDropdownLoading}>
+                  <ActivityIndicator size="large" color={colors.coral} />
+                  <Text style={styles.uniDropdownLoadingText}>
+                    Cargando conversaciones...
+                  </Text>
+                </View>
+              ) : conversations.length === 0 ? (
+                <View style={[styles.emptyCard, { marginBottom: 18 }]}>
+                  <Icon name="chat" size={28} color={colors.coralDark} />
+                  <Text style={styles.emptyTitle}>Aún no tienes conversaciones</Text>
+                  <Text style={styles.emptySub}>
+                    {isApprovedLandlord
+                      ? "Cuando un estudiante te escriba desde alguno de tus alojamientos, la conversación aparecerá aquí."
+                      : 'Explora un alojamiento cercano a tu universidad y toca "Mensaje al arrendador" para iniciar un chat directo.'}
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.visitList}>
+                  {conversations.map((conv) => {
+                    const actDate = new Date(conv.ultimaActividad);
+                    const activityLabel = Number.isNaN(actDate.getTime())
+                      ? ""
+                      : actDate.toLocaleDateString("es-MX", {
+                          day: "2-digit",
+                          month: "2-digit",
+                        }) +
+                        " · " +
+                        actDate.toLocaleTimeString("es-MX", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        });
+                    const unitSummary = `${conv.tipoUnidad} · ${money(
+                      conv.precioMensualPorLugarMxn
+                    )}/mes`;
+
+                    return (
+                      <Pressable
+                        key={conv.conversacionId}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          void sessionStorage
+                            .markConversationRead(
+                              conv.conversacionId,
+                              conv.ultimaActividad,
+                              conv.ultimoMensaje,
+                              userEmail
+                            )
+                            .then(() => {
+                              void checkUnreadAlerts();
+                            });
+                          navigation.navigate("ChatThread", {
+                            conversationId: conv.conversacionId,
+                            otherName: conv.otroNombreCompleto,
+                            unitTitle: unitSummary,
+                            otherAccountId: conv.otroAccountId,
+                            unitId: conv.unidadId,
+                          });
+                        }}
+                        style={styles.convCard}
+                      >
+                        <View style={styles.convAvatar}>
+                          <Text style={styles.convAvatarText}>
+                            {initialsOf(conv.otroNombreCompleto)}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <View style={styles.convTopRow}>
+                            <Text
+                              style={styles.convName}
+                              numberOfLines={1}
+                              ellipsizeMode="tail"
+                            >
+                              {conv.otroNombreCompleto}
+                            </Text>
+                            <Text style={styles.convTime}>{activityLabel}</Text>
+                          </View>
+                          <Text
+                            style={styles.convUnit}
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                          >
+                            {unitSummary}
+                          </Text>
+                          <Text
+                            style={styles.convPreview}
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                          >
+                            {conv.ultimoMensaje || "Conversación iniciada · Toca para escribir"}
+                          </Text>
+                        </View>
+                        <Icon name="chevRight" size={16} color={colors.slate400} />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
+            </>
           ) : (
-            <View style={[styles.visitList, { marginBottom: 18 }]}>
-              {conversations.map((conv) => {
-                const activityDate = new Date(conv.ultimaActividad);
-                const activityLabel = Number.isNaN(activityDate.getTime())
-                  ? conv.ultimaActividad
-                  : `${String(activityDate.getDate()).padStart(2, "0")}/${String(
-                      activityDate.getMonth() + 1
-                    ).padStart(2, "0")} · ${String(activityDate.getHours()).padStart(
-                      2,
-                      "0"
-                    )}:${String(activityDate.getMinutes()).padStart(2, "0")}`;
-                const unitSummary = `${conv.tipoUnidad} · ${money(
-                  conv.precioMensualPorLugarMxn
-                )}/mes`;
+            <>
+              {isApprovedLandlord || isReviewLandlord ? (
+                <View style={{ marginBottom: 14 }}>
+                  <Row
+                    icon="calendar"
+                    title="Configurar mis horarios"
+                    sub={formatVisitScheduleSummary(landlordVisitSchedule)}
+                    onPress={() => navigation.navigate("VisitScheduleSettings")}
+                  />
+                </View>
+              ) : null}
+
+              <View style={styles.visitFilterRow}>
+                {[
+                  { key: "todas", label: "Todas" },
+                  { key: "por_confirmar", label: "Por confirmar" },
+                  { key: "proximas", label: "Próximas" },
+                  { key: "pasadas", label: "Pasadas" },
+                ].map((opt) => {
+                  const active = visitFilter === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      accessibilityRole="button"
+                      onPress={() =>
+                        setVisitFilter(
+                          opt.key as "todas" | "por_confirmar" | "proximas" | "pasadas"
+                        )
+                      }
+                      style={[
+                        styles.scheduleChip,
+                        active ? styles.scheduleChipActive : null,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.scheduleChipText,
+                          active ? styles.scheduleChipTextActive : null,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {(() => {
+                const filteredVisits = visibleVisitRequests.filter((v) => {
+                  if (visitFilter === "todas") return true;
+                  const st = v.status ?? "Pendiente";
+                  const isPast = isVisitDateTimePast(v.fechaIso, v.time);
+                  if (visitFilter === "pasadas") {
+                    return isPast || st === "Rechazada" || st === "Cancelada";
+                  }
+                  if (isPast) return false;
+                  if (visitFilter === "por_confirmar") return st === "Pendiente";
+                  return st === "Confirmada";
+                });
+
+                if (filteredVisits.length === 0) {
+                  return (
+                    <View style={[styles.emptyCard, { marginTop: 8 }]}>
+                      <Icon name="calendar" size={28} color={colors.coralDark} />
+                      <Text style={styles.emptyTitle}>
+                        {visitFilter === "todas"
+                          ? "Sin visitas agendadas"
+                          : visitFilter === "por_confirmar"
+                            ? "Sin visitas por confirmar"
+                            : visitFilter === "proximas"
+                              ? "Sin visitas próximas"
+                              : "Sin visitas pasadas"}
+                      </Text>
+                      <Text style={styles.emptySub}>
+                        {isLandlordView
+                          ? "Cuando un estudiante solicite una cita dentro de tus horarios habilitados, aparecerá aquí."
+                          : "Agenda una visita desde el detalle de cualquier alojamiento disponible."}
+                      </Text>
+                    </View>
+                  );
+                }
 
                 return (
-                  <Pressable
-                    key={conv.conversacionId}
-                    accessibilityRole="button"
-                    onPress={() => {
-                      void sessionStorage
-                        .markConversationRead(conv.conversacionId, conv.ultimaActividad)
-                        .then(() => {
-                          void checkUnreadAlerts();
-                        });
-                      navigation.navigate("ChatThread", {
-                        conversationId: conv.conversacionId,
-                        otherName: conv.otroNombreCompleto,
-                        unitTitle: unitSummary,
-                        otherAccountId: conv.otroAccountId,
-                      });
-                    }}
-                    style={styles.convCard}
-                  >
-                    <View style={styles.convAvatar}>
-                      <Text style={styles.convAvatarText}>
-                        {initialsOf(conv.otroNombreCompleto)}
-                      </Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <View style={styles.convTopRow}>
-                        <Text
-                          style={styles.convName}
-                          numberOfLines={1}
-                          ellipsizeMode="tail"
-                        >
-                          {conv.otroNombreCompleto}
-                        </Text>
-                        <Text style={styles.convTime}>{activityLabel}</Text>
-                      </View>
-                      <Text
-                        style={styles.convUnit}
-                        numberOfLines={1}
-                        ellipsizeMode="tail"
-                      >
-                        {unitSummary}
-                      </Text>
-                      <Text
-                        style={styles.convPreview}
-                        numberOfLines={1}
-                        ellipsizeMode="tail"
-                      >
-                        {conv.ultimoMensaje || "Conversación iniciada · Toca para escribir"}
-                      </Text>
-                    </View>
-                    <Icon name="chevRight" size={16} color={colors.slate400} />
-                  </Pressable>
-                );
-              })}
-            </View>
-          )}
+                  <View style={styles.visitList}>
+                    {filteredVisits.map((visit, index) => {
+                      const reqKey = visit.requestId || `${visit.id}-${index}`;
+                      const visitStatus = visit.status ?? "Pendiente";
+                      const isVisitForMyOwnedUnit =
+                        isLandlordView &&
+                        ownedUnitIds !== null &&
+                        ownedUnitIds.includes(visit.id);
+                      const requesterNorm = (visit.requesterName ?? "").trim().toLowerCase();
+                      const findMatchingConv = (list: ConversacionResumenResponse[]) =>
+                        list.find(
+                          (c) =>
+                            c.unidadId === visit.id &&
+                            (!requesterNorm ||
+                              c.otroNombreCompleto
+                                .trim()
+                                .toLowerCase()
+                                .includes(requesterNorm))
+                        ) ?? list.find((c) => c.unidadId === visit.id);
+                      const matchingConv = findMatchingConv(conversations);
 
-          {visitRequests.length > 0 ? (
-            <>
-              <Text style={styles.convSectionSubTitle}>Solicitudes de visita</Text>
-              <View style={styles.visitList}>
-                {visitRequests.map((visit, index) => (
-                  <Pressable
-                    key={`${visit.id}-${index}`}
-                    accessibilityRole="button"
-                    onPress={() =>
-                      navigation.navigate("ListingDetail", {
-                        unitId: visit.id,
-                        universityName: activeUniversity.nombre,
-                      })
-                    }
-                    style={styles.visitCard}
-                  >
-                    <View style={styles.visitHeader}>
-                      <Tag tone="mint">Visita solicitada</Tag>
-                      <Text style={styles.visitWhen}>
-                        {visit.day} · {visit.time}
-                      </Text>
-                    </View>
-                    <Text style={styles.visitUnit}>{visit.unitName}</Text>
-                    <Text style={styles.visitLandlord}>
-                      Arrendador: {visit.landlord}
-                    </Text>
-                    {visit.note ? (
-                      <Text style={styles.visitNote}>Nota: "{visit.note}"</Text>
-                    ) : null}
-                  </Pressable>
-                ))}
-              </View>
+                      const handleOpenChatWithOptionalDraft = async (
+                        draftText?: string
+                      ) => {
+                        let resolvedConv = matchingConv;
+                        if (!resolvedConv && isVisitForMyOwnedUnit) {
+                          try {
+                            const freshConvs = await authApi.listarConversaciones();
+                            if (Array.isArray(freshConvs)) {
+                              setConversations(freshConvs);
+                              resolvedConv = findMatchingConv(freshConvs);
+                            }
+                          } catch {
+                            // Ignorar error de red y usar fallback
+                          }
+                        }
+                        if (resolvedConv) {
+                          navigation.navigate("ChatThread", {
+                            conversationId: resolvedConv.conversacionId,
+                            otherName: resolvedConv.otroNombreCompleto,
+                            unitTitle: visit.unitName,
+                            otherAccountId: resolvedConv.otroAccountId,
+                            unitId: resolvedConv.unidadId,
+                            ...(draftText ? { initialDraft: draftText } : {}),
+                          });
+                          return;
+                        }
+                        if (!isVisitForMyOwnedUnit && UUID_REGEX.test(visit.id)) {
+                          try {
+                            const created = await authApi.iniciarConversacion(visit.id);
+                            navigation.navigate("ChatThread", {
+                              conversationId: created.conversacionId,
+                              otherName: created.otroNombreCompleto || visit.landlord,
+                              unitTitle: visit.unitName,
+                              otherAccountId: created.otroAccountId,
+                              unitId: created.unidadId,
+                              ...(draftText ? { initialDraft: draftText } : {}),
+                            });
+                            return;
+                          } catch {
+                            // Fallback al detalle de la unidad si no hay conversación
+                          }
+                        }
+                        navigation.navigate("ListingDetail", {
+                          unitId: visit.id,
+                          universityName: activeUniversity.nombre,
+                        });
+                      };
+
+                      const openCancelModal = () => {
+                        setCancelReasonPreset("Horario no disponible");
+                        setCancelReasonCustom("");
+                        setCancelModalVisit({
+                          reqKey,
+                          unitId: visit.id,
+                          unitName: visit.unitName,
+                          day: visit.day,
+                          time: visit.time,
+                          requesterName: visit.requesterName,
+                          isLandlordVisit: isVisitForMyOwnedUnit,
+                          matchingConv,
+                        });
+                      };
+
+                      return (
+                        <View key={reqKey} style={styles.visitCard}>
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() =>
+                              navigation.navigate("ListingDetail", {
+                                unitId: visit.id,
+                                universityName: activeUniversity.nombre,
+                              })
+                            }
+                          >
+                            <View style={styles.visitHeader}>
+                              <Tag
+                                tone={
+                                  visitStatus === "Confirmada"
+                                    ? "mint"
+                                    : visitStatus === "Rechazada" ||
+                                        visitStatus === "Cancelada"
+                                      ? "coral"
+                                      : "gold"
+                                }
+                              >
+                                {visitStatus === "Confirmada"
+                                  ? "Confirmada"
+                                  : visitStatus === "Rechazada"
+                                    ? "Rechazada"
+                                    : visitStatus === "Cancelada"
+                                      ? "Cancelada"
+                                      : "Por confirmar"}
+                              </Tag>
+                              <Text style={styles.visitWhen}>
+                                {visit.day} · {visit.time}
+                              </Text>
+                            </View>
+                            <Text style={styles.visitUnit}>{visit.unitName}</Text>
+                            <Text style={styles.visitLandlord}>
+                              {isVisitForMyOwnedUnit
+                                ? `Estudiante: ${visit.requesterName || "Estudiante UniHome"}`
+                                : `Arrendador: ${visit.landlord}`}
+                            </Text>
+                            {visit.note ? (
+                              <Text style={styles.visitNote}>Nota: "{visit.note}"</Text>
+                            ) : null}
+                            {visit.cancelReason ? (
+                              <Text style={styles.visitCancelReason}>
+                                Motivo de cancelación: {visit.cancelReason}
+                              </Text>
+                            ) : null}
+                          </Pressable>
+
+                          <View style={styles.visitActionsRow}>
+                            {visitStatus === "Cancelada" ? (
+                              isVisitForMyOwnedUnit ? (
+                                <View style={{ flex: 1, gap: 8 }}>
+                                  <Button
+                                    size="sm"
+                                    onPress={() => {
+                                      const availDates = buildUpcomingVisitDates(
+                                        landlordVisitSchedule,
+                                        7
+                                      ).filter((d) => d.slots.length > 0);
+                                      const firstDate = availDates[0];
+                                      const firstFree = firstDate
+                                        ? firstDate.slots.find(
+                                            (s) =>
+                                              !isVisitSlotOccupied(
+                                                visit.id,
+                                                firstDate.fechaIso,
+                                                s
+                                              )
+                                          ) ?? firstDate.slots[0]
+                                        : "";
+                                      setProposedFechaIso(firstDate?.fechaIso ?? "");
+                                      setProposedSlot(firstFree ?? "");
+                                      setProposeSlotModalVisit({
+                                        unitId: visit.id,
+                                        unitName: visit.unitName,
+                                        requesterName: visit.requesterName,
+                                        matchingConv,
+                                      });
+                                    }}
+                                    icon={<Icon name="calendar" size={14} color={colors.white} />}
+                                  >
+                                    Proponer horario
+                                  </Button>
+                                  <View style={styles.visitActionsRow}>
+                                    <View style={{ flex: 1 }}>
+                                      <Button
+                                        size="sm"
+                                        secondary
+                                        onPress={() => {
+                                          const targetName =
+                                            visit.requesterName?.trim() || "estudiante";
+                                          const reasonPart = visit.cancelReason?.trim()
+                                            ? `por ${visit.cancelReason.trim()}`
+                                            : "por un imprevisto";
+                                          const draft = `Hola ${targetName}, ${reasonPart} necesito reagendar tu visita de ${visit.unitName} (${visit.day} · ${visit.time}). ¿Qué otro horario disponible te funciona?`;
+                                          void handleOpenChatWithOptionalDraft(draft);
+                                        }}
+                                        icon={<Icon name="chat" size={14} color={colors.ink} />}
+                                      >
+                                        Enviar mensaje
+                                      </Button>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Button
+                                        size="sm"
+                                        secondary
+                                        onPress={() =>
+                                          navigation.navigate("VisitScheduleSettings")
+                                        }
+                                        icon={<Icon name="sliders" size={14} color={colors.ink} />}
+                                      >
+                                        Mis horarios
+                                      </Button>
+                                    </View>
+                                  </View>
+                                </View>
+                              ) : (
+                                <>
+                                  <View style={{ flex: 1 }}>
+                                    <Button
+                                      size="sm"
+                                      onPress={() =>
+                                        navigation.navigate("ScheduleVisit", {
+                                          unitId: visit.id,
+                                          unitName: visit.unitName,
+                                          landlordName: visit.landlord,
+                                          isReschedule: true,
+                                        })
+                                      }
+                                      icon={<Icon name="calendar" size={14} color={colors.white} />}
+                                    >
+                                      Reagendar visita
+                                    </Button>
+                                  </View>
+                                  <View style={{ flex: 1 }}>
+                                    <Button
+                                      size="sm"
+                                      secondary
+                                      onPress={() =>
+                                        void handleOpenChatWithOptionalDraft()
+                                      }
+                                      icon={<Icon name="chat" size={14} color={colors.ink} />}
+                                    >
+                                      Mensaje al arrendador
+                                    </Button>
+                                  </View>
+                                </>
+                              )
+                            ) : (
+                              <>
+                                {isVisitForMyOwnedUnit ? (
+                                  <>
+                                    {visitStatus === "Pendiente" ? (
+                                      <>
+                                        <View style={{ flex: 1 }}>
+                                          <Button
+                                            size="sm"
+                                            onPress={() =>
+                                              updateVisitRequestStatus(reqKey, "Confirmada")
+                                            }
+                                            icon={<Icon name="check" size={14} color={colors.white} />}
+                                          >
+                                            Confirmar
+                                          </Button>
+                                        </View>
+                                        <View style={{ flex: 1 }}>
+                                          <Button
+                                            size="sm"
+                                            secondary
+                                            onPress={() =>
+                                              updateVisitRequestStatus(reqKey, "Rechazada")
+                                            }
+                                          >
+                                            Rechazar
+                                          </Button>
+                                        </View>
+                                      </>
+                                    ) : null}
+
+                                    {visitStatus === "Confirmada" ? (
+                                      <View style={{ flex: 1 }}>
+                                        <Button
+                                          size="sm"
+                                          secondary
+                                          onPress={openCancelModal}
+                                        >
+                                          Cancelar
+                                        </Button>
+                                      </View>
+                                    ) : null}
+                                  </>
+                                ) : visitStatus === "Pendiente" ||
+                                  visitStatus === "Confirmada" ? (
+                                  <View style={{ flex: 1 }}>
+                                    <Button
+                                      size="sm"
+                                      secondary
+                                      onPress={openCancelModal}
+                                    >
+                                      Cancelar cita
+                                    </Button>
+                                  </View>
+                                ) : visitStatus === "Rechazada" ? (
+                                  <View style={{ flex: 1 }}>
+                                    <Button
+                                      size="sm"
+                                      onPress={() =>
+                                        navigation.navigate("ScheduleVisit", {
+                                          unitId: visit.id,
+                                          unitName: visit.unitName,
+                                          landlordName: visit.landlord,
+                                          isReschedule: true,
+                                        })
+                                      }
+                                      icon={<Icon name="calendar" size={14} color={colors.white} />}
+                                    >
+                                      Reagendar visita
+                                    </Button>
+                                  </View>
+                                ) : null}
+
+                                <View style={{ flex: 1 }}>
+                                  <Button
+                                    size="sm"
+                                    secondary
+                                    onPress={() => void handleOpenChatWithOptionalDraft()}
+                                    icon={
+                                      <Icon
+                                        name={matchingConv ? "chat" : "home"}
+                                        size={14}
+                                        color={colors.ink}
+                                      />
+                                    }
+                                  >
+                                    {matchingConv ? "Ir al chat" : "Ver espacio"}
+                                  </Button>
+                                </View>
+                              </>
+                            )}
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                );
+              })()}
             </>
-          ) : null}
+          )}
         </ScrollView>
       ) : null}
 
@@ -1934,10 +2809,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 icon="school"
                 title="Mi universidad"
                 sub={`${activeUniversity.siglas} · ${activeUniversity.ciudad}`}
-                onPress={() => {
-                  setChangingUni(true);
-                  setUniDropdownOpen(true);
-                }}
+                onPress={handleStartChangeUniversity}
               />
             ) : null}
             {!isAdmin && !isApprovedLandlord ? (
@@ -2066,6 +2938,314 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
       {/* Barra de navegación inferior siempre accesible */}
       {renderBottomTabBar()}
+
+      <Modal
+        visible={Boolean(cancelModalVisit)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCancelModalVisit(null)}
+      >
+        <View style={styles.cancelModalBackdrop}>
+          <View style={styles.cancelModalCard}>
+            <Text style={styles.cancelModalTitle}>Cancelar visita</Text>
+            <Text style={styles.cancelModalSub}>
+              {cancelModalVisit?.unitName} · Indica un motivo breve para mantener una buena comunicación.
+            </Text>
+            <Choice
+              options={["Horario no disponible", "Espacio ya ocupado", "Otro"]}
+              value={cancelReasonPreset}
+              onChange={(opt) =>
+                setCancelReasonPreset(
+                  opt as "Horario no disponible" | "Espacio ya ocupado" | "Otro"
+                )
+              }
+            />
+            {cancelReasonPreset === "Otro" ? (
+              <TextInput
+                value={cancelReasonCustom}
+                onChangeText={(val) => setCancelReasonCustom(val.slice(0, 120))}
+                placeholder="Escribe un motivo breve (opcional)..."
+                placeholderTextColor={colors.slate400}
+                style={inputStyle(false)}
+                accessibilityLabel="Motivo de cancelación"
+              />
+            ) : null}
+            {cancelModalVisit?.isLandlordVisit ? (
+              <Button
+                size="sm"
+                onPress={async () => {
+                  if (!cancelModalVisit) return;
+                  const finalReason =
+                    cancelReasonPreset === "Otro"
+                      ? cancelReasonCustom.trim() || "Otro motivo"
+                      : cancelReasonPreset;
+                  updateVisitRequestStatus(
+                    cancelModalVisit.reqKey,
+                    "Cancelada",
+                    finalReason
+                  );
+                  const targetName =
+                    cancelModalVisit.requesterName?.trim() || "estudiante";
+                  const draft = `Hola ${targetName}, por ${finalReason} necesito reagendar tu visita de ${cancelModalVisit.unitName} (${cancelModalVisit.day} · ${cancelModalVisit.time}). ¿Qué otro horario disponible te funciona?`;
+                  let conv = cancelModalVisit.matchingConv;
+                  if (!conv) {
+                    try {
+                      const fresh = await authApi.listarConversaciones();
+                      if (Array.isArray(fresh)) {
+                        setConversations(fresh);
+                        const reqNorm = targetName.toLowerCase();
+                        conv =
+                          fresh.find(
+                            (c) =>
+                              c.unidadId === cancelModalVisit.unitId &&
+                              c.otroNombreCompleto.trim().toLowerCase().includes(reqNorm)
+                          ) ?? fresh.find((c) => c.unidadId === cancelModalVisit.unitId);
+                      }
+                    } catch {
+                      // Sin conversación disponible
+                    }
+                  }
+                  const unitIdForFallback = cancelModalVisit.unitId;
+                  const unitTitleForChat = cancelModalVisit.unitName;
+                  setCancelModalVisit(null);
+                  if (conv) {
+                    navigation.navigate("ChatThread", {
+                      conversationId: conv.conversacionId,
+                      otherName: conv.otroNombreCompleto,
+                      unitTitle: unitTitleForChat,
+                      otherAccountId: conv.otroAccountId,
+                      unitId: conv.unidadId,
+                      initialDraft: draft,
+                    });
+                  } else if (unitIdForFallback) {
+                    navigation.navigate("ListingDetail", {
+                      unitId: unitIdForFallback,
+                      universityName: activeUniversity.nombre,
+                    });
+                  }
+                }}
+                icon={<Icon name="chat" size={14} color={colors.white} />}
+              >
+                Cancelar y avisar por chat
+              </Button>
+            ) : null}
+            <View style={styles.visitActionsRow}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  size="sm"
+                  secondary
+                  onPress={() => setCancelModalVisit(null)}
+                >
+                  Volver
+                </Button>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button
+                  size="sm"
+                  secondary={Boolean(cancelModalVisit?.isLandlordVisit)}
+                  onPress={() => {
+                    if (!cancelModalVisit) return;
+                    const finalReason =
+                      cancelReasonPreset === "Otro"
+                        ? cancelReasonCustom.trim() || "Otro motivo"
+                        : cancelReasonPreset;
+                    updateVisitRequestStatus(
+                      cancelModalVisit.reqKey,
+                      "Cancelada",
+                      finalReason
+                    );
+                    setCancelModalVisit(null);
+                  }}
+                >
+                  Confirmar cancelación
+                </Button>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={Boolean(proposeSlotModalVisit)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setProposeSlotModalVisit(null)}
+      >
+        <View style={styles.cancelModalBackdrop}>
+          <View style={styles.cancelModalCard}>
+            <Text style={styles.cancelModalTitle}>Proponer nuevo horario</Text>
+            <Text style={styles.cancelModalSub}>
+              {proposeSlotModalVisit?.unitName} · Elige uno de tus días y horas disponibles para sugerirlo por chat al estudiante.
+            </Text>
+            {(() => {
+              const availDates = buildUpcomingVisitDates(landlordVisitSchedule, 7).filter(
+                (d) => d.slots.length > 0
+              );
+              if (availDates.length === 0) {
+                return (
+                  <Note tone="coral">
+                    No tienes horarios activos configurados. Activa al menos un día y horario en Mis horarios.
+                  </Note>
+                );
+              }
+              const activeDate =
+                availDates.find((d) => d.fechaIso === proposedFechaIso) ?? availDates[0];
+              const freeSlots = activeDate.slots.filter(
+                (s) =>
+                  !proposeSlotModalVisit ||
+                  !isVisitSlotOccupied(proposeSlotModalVisit.unitId, activeDate.fechaIso, s)
+              );
+              const activeSlot = freeSlots.includes(proposedSlot)
+                ? proposedSlot
+                : freeSlots[0] ?? "";
+              return (
+                <View style={{ gap: 10 }}>
+                  <Text style={styles.scheduleLabel}>Día disponible</Text>
+                  <View style={styles.scheduleChipWrap}>
+                    {availDates.map((d) => {
+                      const active = d.fechaIso === activeDate.fechaIso;
+                      return (
+                        <Pressable
+                          key={d.fechaIso}
+                          accessibilityRole="button"
+                          onPress={() => {
+                            setProposedFechaIso(d.fechaIso);
+                            const nextFree = d.slots.find(
+                              (s) =>
+                                !proposeSlotModalVisit ||
+                                !isVisitSlotOccupied(
+                                  proposeSlotModalVisit.unitId,
+                                  d.fechaIso,
+                                  s
+                                )
+                            );
+                            setProposedSlot(nextFree ?? "");
+                          }}
+                          style={[
+                            styles.scheduleChip,
+                            active ? styles.scheduleChipActive : null,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.scheduleChipText,
+                              active ? styles.scheduleChipTextActive : null,
+                            ]}
+                          >
+                            {d.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <Text style={styles.scheduleLabel}>Hora disponible</Text>
+                  {freeSlots.length === 0 ? (
+                    <Note tone="gold">
+                      Todos tus horarios de ese día ya tienen una cita activa. Elige otro día.
+                    </Note>
+                  ) : (
+                    <View style={styles.scheduleChipWrap}>
+                      {freeSlots.map((s) => {
+                        const active = s === activeSlot;
+                        return (
+                          <Pressable
+                            key={s}
+                            accessibilityRole="button"
+                            onPress={() => setProposedSlot(s)}
+                            style={[
+                              styles.scheduleChip,
+                              active ? styles.scheduleChipActive : null,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.scheduleChipText,
+                                active ? styles.scheduleChipTextActive : null,
+                              ]}
+                            >
+                              {s}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  <View style={styles.visitActionsRow}>
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        size="sm"
+                        secondary
+                        onPress={() => setProposeSlotModalVisit(null)}
+                      >
+                        Volver
+                      </Button>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        size="sm"
+                        disabled={!activeSlot}
+                        onPress={async () => {
+                          if (!proposeSlotModalVisit || !activeSlot) return;
+                          const targetName =
+                            proposeSlotModalVisit.requesterName?.trim() || "estudiante";
+                          const draft = `Hola ${targetName}, tuve que cancelar tu visita de ${proposeSlotModalVisit.unitName}. ¿Te funciona reagendar para el ${activeDate.label} a las ${activeSlot}?`;
+                          let conv = proposeSlotModalVisit.matchingConv;
+                          if (!conv) {
+                            try {
+                              const fresh = await authApi.listarConversaciones();
+                              if (Array.isArray(fresh)) {
+                                setConversations(fresh);
+                                const reqNorm = targetName.toLowerCase();
+                                conv =
+                                  fresh.find(
+                                    (c) =>
+                                      c.unidadId === proposeSlotModalVisit.unitId &&
+                                      c.otroNombreCompleto
+                                        .trim()
+                                        .toLowerCase()
+                                        .includes(reqNorm)
+                                  ) ??
+                                  fresh.find(
+                                    (c) => c.unidadId === proposeSlotModalVisit.unitId
+                                  );
+                              }
+                            } catch {
+                              // Sin conversación disponible
+                            }
+                          }
+                          const fallbackUnitId = proposeSlotModalVisit.unitId;
+                          const unitTitle = proposeSlotModalVisit.unitName;
+                          setProposeSlotModalVisit(null);
+                          if (conv) {
+                            navigation.navigate("ChatThread", {
+                              conversationId: conv.conversacionId,
+                              otherName: conv.otroNombreCompleto,
+                              unitTitle,
+                              otherAccountId: conv.otroAccountId,
+                              unitId: conv.unidadId,
+                              initialDraft: draft,
+                            });
+                          } else {
+                            navigation.navigate("ListingDetail", {
+                              unitId: fallbackUnitId,
+                              universityName: activeUniversity.nombre,
+                            });
+                          }
+                        }}
+                        icon={<Icon name="chat" size={14} color={colors.white} />}
+                      >
+                        Enviar propuesta
+                      </Button>
+                    </View>
+                  </View>
+                </View>
+              );
+            })()}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -2221,6 +3401,265 @@ export const MyVerificationScreen: React.FC<MyVerificationProps> = ({
  * Pantalla Legal ("/legal" en Figma/src/App.tsx + DEC-M05).
  * Muestra localmente el Aviso de Privacidad (versión 1.0) y los Términos de Uso.
  */
+type VisitScheduleSettingsProps = NativeStackScreenProps<
+  RootStackParamList,
+  "VisitScheduleSettings"
+>;
+
+/**
+ * Pantalla secundaria "Configurar mis horarios" (sin tabBar, PageHeader estándar).
+ * Disponibilidad semanal recurrente (Lun–Dom) + bloques discretos en Mañana (09:00–12:00) y Tarde (12:00–19:00).
+ */
+export const VisitScheduleSettingsScreen: React.FC<VisitScheduleSettingsProps> = ({
+  navigation,
+}) => {
+  const { landlordVisitSchedule, setLandlordVisitSchedule } = useAppData();
+  const [selectedDay, setSelectedDay] = useState<WeekdayCode>(
+    landlordVisitSchedule.days[0] ?? "Lun"
+  );
+  const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
+
+  const daySlots = getSlotsForWeekday(landlordVisitSchedule, selectedDay);
+  const isSelectedDayActive = landlordVisitSchedule.days.includes(selectedDay);
+
+  const toggleDayActive = (day: WeekdayCode) => {
+    setAppliedNotice(null);
+    setLandlordVisitSchedule((prev) => {
+      const baseMap =
+        prev.slotsByDay && typeof prev.slotsByDay === "object"
+          ? { ...prev.slotsByDay }
+          : buildSlotsByDayFromLegacy(prev.days, prev.slots);
+      const isCurrentlyActive = prev.days.includes(day);
+      const nextDays = isCurrentlyActive
+        ? prev.days.filter((d) => d !== day)
+        : [...prev.days, day];
+      if (!isCurrentlyActive && (!baseMap[day] || baseMap[day]!.length === 0)) {
+        baseMap[day] = prev.slots.length > 0 ? [...prev.slots] : ["10:00", "11:00"];
+      } else if (isCurrentlyActive) {
+        baseMap[day] = [];
+      }
+      const unionSlots = Array.from(
+        new Set(nextDays.flatMap((d) => baseMap[d] ?? []))
+      );
+      return {
+        days: nextDays,
+        slots: unionSlots,
+        slotsByDay: baseMap,
+      };
+    });
+  };
+
+  const toggleSlotForSelectedDay = (slot: string) => {
+    setAppliedNotice(null);
+    setLandlordVisitSchedule((prev) => {
+      const baseMap =
+        prev.slotsByDay && typeof prev.slotsByDay === "object"
+          ? { ...prev.slotsByDay }
+          : buildSlotsByDayFromLegacy(prev.days, prev.slots);
+      const currentForDay = baseMap[selectedDay] ?? [];
+      const nextForDay = currentForDay.includes(slot)
+        ? currentForDay.filter((s) => s !== slot)
+        : [...currentForDay, slot];
+      baseMap[selectedDay] = nextForDay;
+      const nextDays =
+        nextForDay.length > 0
+          ? Array.from(new Set([...prev.days, selectedDay]))
+          : prev.days.filter((d) => d !== selectedDay);
+      const unionSlots = Array.from(
+        new Set(nextDays.flatMap((d) => baseMap[d] ?? []))
+      );
+      return {
+        days: nextDays,
+        slots: unionSlots,
+        slotsByDay: baseMap,
+      };
+    });
+  };
+
+  const applySelectedDayToAllActive = () => {
+    setLandlordVisitSchedule((prev) => {
+      const baseMap =
+        prev.slotsByDay && typeof prev.slotsByDay === "object"
+          ? { ...prev.slotsByDay }
+          : buildSlotsByDayFromLegacy(prev.days, prev.slots);
+      const template = [...(baseMap[selectedDay] ?? [])];
+      const nextDays =
+        template.length > 0
+          ? Array.from(new Set([...prev.days, selectedDay]))
+          : prev.days;
+      for (const d of nextDays) {
+        baseMap[d] = [...template];
+      }
+      return {
+        days: nextDays,
+        slots: template,
+        slotsByDay: baseMap,
+      };
+    });
+    setAppliedNotice(
+      `Horario de ${selectedDay} aplicado a todos los días activos.`
+    );
+  };
+
+  return (
+    <View style={styles.screen}>
+      <PageHeader
+        title="Configurar mis horarios"
+        subtitle="Define horarios independientes por día de la semana."
+        onBack={() => navigation.goBack()}
+      />
+      <ScrollView style={styles.flex} contentContainerStyle={styles.body}>
+        <View style={{ marginBottom: 14 }}>
+          <Note tone="mint" title="Disponibilidad por día">
+            Selecciona un día para personalizar sus horas disponibles. Los estudiantes solo verán los turnos activos de cada fecha.
+          </Note>
+        </View>
+
+        <View style={styles.scheduleEditorCard}>
+          <Text style={styles.scheduleLabel}>Selecciona un día</Text>
+          <View style={styles.scheduleChipWrap}>
+            {VISIT_WEEKDAYS.map((day) => {
+              const isSelected = selectedDay === day;
+              const count = getSlotsForWeekday(landlordVisitSchedule, day).length;
+              const dayActive = landlordVisitSchedule.days.includes(day) && count > 0;
+              return (
+                <Pressable
+                  key={day}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Configurar ${day}`}
+                  onPress={() => {
+                    setSelectedDay(day);
+                    setAppliedNotice(null);
+                  }}
+                  style={[
+                    styles.scheduleChip,
+                    isSelected ? styles.scheduleChipActive : null,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.scheduleChipText,
+                      isSelected ? styles.scheduleChipTextActive : null,
+                    ]}
+                  >
+                    {dayActive ? `${day} (${count})` : `${day} · Off`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View
+            style={{
+              marginTop: 14,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <Text style={styles.scheduleLabel}>
+              Horario para {selectedDay}
+            </Text>
+            <Button
+              size="sm"
+              full={false}
+              secondary={!isSelectedDayActive}
+              onPress={() => toggleDayActive(selectedDay)}
+            >
+              {isSelectedDayActive ? "Día activo" : "Activar día"}
+            </Button>
+          </View>
+
+          <Text style={[styles.scheduleLabel, { marginTop: 14 }]}>
+            Mañana (09:00–12:00)
+          </Text>
+          <View style={styles.scheduleChipWrap}>
+            {VISIT_MORNING_SLOTS.map((slot) => {
+              const active = daySlots.includes(slot);
+              return (
+                <Pressable
+                  key={slot}
+                  accessibilityRole="button"
+                  onPress={() => toggleSlotForSelectedDay(slot)}
+                  style={[
+                    styles.scheduleChip,
+                    active ? styles.scheduleChipActive : null,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.scheduleChipText,
+                      active ? styles.scheduleChipTextActive : null,
+                    ]}
+                  >
+                    {slot}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={[styles.scheduleLabel, { marginTop: 16 }]}>
+            Tarde (12:00–19:00)
+          </Text>
+          <View style={styles.scheduleChipWrap}>
+            {VISIT_AFTERNOON_SLOTS.map((slot) => {
+              const active = daySlots.includes(slot);
+              return (
+                <Pressable
+                  key={slot}
+                  accessibilityRole="button"
+                  onPress={() => toggleSlotForSelectedDay(slot)}
+                  style={[
+                    styles.scheduleChip,
+                    active ? styles.scheduleChipActive : null,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.scheduleChipText,
+                      active ? styles.scheduleChipTextActive : null,
+                    ]}
+                  >
+                    {slot}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={{ marginTop: 16 }}>
+            <Button
+              size="sm"
+              secondary
+              onPress={applySelectedDayToAllActive}
+              icon={<Icon name="check" size={14} color={colors.ink} />}
+            >
+              Aplicar este horario a todos los días activos
+            </Button>
+          </View>
+
+          {appliedNotice ? (
+            <View style={{ marginTop: 10 }}>
+              <Note tone="mint">{appliedNotice}</Note>
+            </View>
+          ) : null}
+        </View>
+
+        <View style={{ marginTop: 18 }}>
+          <Button
+            onPress={() => navigation.goBack()}
+            icon={<Icon name="check" size={16} color={colors.white} />}
+          >
+            Guardar horarios
+          </Button>
+        </View>
+      </ScrollView>
+    </View>
+  );
+};
+
 type LegalProps = NativeStackScreenProps<RootStackParamList, "Legal">;
 
 export const LegalScreen: React.FC<LegalProps> = ({ navigation }) => {
@@ -2695,6 +4134,30 @@ const styles = StyleSheet.create({
     marginTop: 18,
     gap: 8,
   },
+  nearbyUniBtn: {
+    marginTop: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.soft,
+  },
+  nearbyUniBtnText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: colors.coralDark,
+  },
+  nearbyUniHint: {
+    marginTop: 6,
+    fontSize: 12,
+    color: colors.slate,
+    textAlign: "center",
+  },
   uniMapCaption: {
     fontSize: 11.5,
     color: colors.slate500,
@@ -2963,6 +4426,51 @@ const styles = StyleSheet.create({
     fontStyle: "italic",
     color: colors.slate500,
   },
+  visitCancelReason: {
+    fontSize: 12.5,
+    color: colors.coralDark,
+    marginTop: 4,
+    fontWeight: "600",
+  },
+  globalTopBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: colors.paper,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
+  },
+  globalTopLogo: {
+    width: 112,
+    height: 30,
+  },
+  cancelModalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+    justifyContent: "center",
+    padding: 20,
+  },
+  cancelModalCard: {
+    backgroundColor: colors.paper,
+    borderRadius: 20,
+    padding: 18,
+    gap: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  cancelModalTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: colors.ink,
+    fontFamily: fonts.display,
+  },
+  cancelModalSub: {
+    fontSize: 13,
+    color: colors.slate600,
+    lineHeight: 18,
+  },
   publishCtaCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -3097,6 +4605,84 @@ const styles = StyleSheet.create({
   deleteActionsCol: {
     gap: 10,
   },
+  scheduleSectionWrap: {
+    marginTop: 14,
+  },
+  scheduleToggleBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    padding: 13,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.soft,
+  },
+  scheduleToggleTitle: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: colors.ink,
+  },
+  scheduleToggleSub: {
+    fontSize: 11.5,
+    color: colors.slate600,
+    marginTop: 2,
+  },
+  scheduleEditorCard: {
+    marginTop: 8,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+  },
+  scheduleLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.slate700,
+    marginBottom: 8,
+  },
+  scheduleChipWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  scheduleChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.soft,
+  },
+  scheduleChipActive: {
+    borderColor: colors.coralDark,
+    backgroundColor: colors.coralSoft,
+  },
+  scheduleChipText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: colors.slate700,
+  },
+  scheduleChipTextActive: {
+    color: colors.coralDark,
+    fontWeight: "700",
+  },
+  visitActionsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+  },
+  visitFilterRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 14,
+  },
   messagesHeaderRow: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -3213,6 +4799,14 @@ const styles = StyleSheet.create({
     alignSelf: "stretch",
     borderRadius: 999,
     backgroundColor: colors.coral,
+  },
+  changeCampusBtn: {
+    backgroundColor: colors.goldSoft,
+    borderColor: "#f0d386",
+  },
+  changeCampusBtnText: {
+    color: colors.goldDark,
+    fontWeight: "700",
   },
   heroHeaderCoral: {
     flexDirection: "row",

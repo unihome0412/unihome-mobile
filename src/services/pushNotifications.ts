@@ -21,7 +21,48 @@ export type PushNavigationTarget =
         conversationId: string;
         otherName?: string;
         unitTitle?: string;
+        unitId?: string;
       };
+    }
+  | {
+      screen: "FirstEntry";
+      params: {
+        initialTab: "Mensajes";
+        initialSegment: "visitas" | "chats";
+      };
+    }
+  | {
+      screen: "UnitRepairs";
+      params: {
+        unitId: string;
+        canUpdateStatus?: boolean;
+      };
+    }
+  | {
+      screen: "RentControl";
+      params: {
+        unitId: string;
+        periodo?: string;
+      };
+    }
+  | {
+      screen: "MyRent";
+      params: {
+        unitId: string;
+        periodo?: string;
+      };
+    }
+  | {
+      screen: "AdminVerificationList";
+    }
+  | {
+      screen: "AdminVerificationDetail";
+      params: {
+        expedienteId: string;
+      };
+    }
+  | {
+      screen: "MyVerification";
     }
   | {
       screen: "ListingDetail";
@@ -139,7 +180,30 @@ export async function unregisterDevicePushToken(): Promise<void> {
 export function parsePushNavigationTarget(
   rawData: Record<string, unknown> | undefined
 ): PushNavigationTarget {
-  if (rawData && typeof rawData.conversationId === "string" && rawData.conversationId.trim()) {
+  if (!rawData) {
+    return { screen: "Notifications" };
+  }
+
+  const rawType =
+    typeof rawData.type === "string"
+      ? rawData.type.trim().toLowerCase()
+      : typeof rawData.tipo === "string"
+        ? rawData.tipo.trim().toLowerCase()
+        : typeof rawData.screen === "string"
+          ? rawData.screen.trim().toLowerCase()
+          : "";
+  const unitId =
+    typeof rawData.unitId === "string" && rawData.unitId.trim()
+      ? rawData.unitId.trim()
+      : undefined;
+  const periodo =
+    typeof rawData.periodo === "string" && rawData.periodo.trim()
+      ? rawData.periodo.trim()
+      : undefined;
+  const isOwner = rawData.role === "owner" || rawData.isOwner === true;
+  const isAdmin = rawData.role === "admin" || rawData.isAdmin === true;
+
+  if (typeof rawData.conversationId === "string" && rawData.conversationId.trim()) {
     return {
       screen: "ChatThread",
       params: {
@@ -148,17 +212,62 @@ export function parsePushNavigationTarget(
           typeof rawData.otherName === "string" ? rawData.otherName : undefined,
         unitTitle:
           typeof rawData.unitTitle === "string" ? rawData.unitTitle : undefined,
+        ...(unitId ? { unitId } : {}),
       },
     };
   }
-  if (rawData && typeof rawData.unitId === "string" && rawData.unitId.trim()) {
+
+  if (/(visita|visit)/.test(rawType)) {
+    return {
+      screen: "FirstEntry",
+      params: {
+        initialTab: "Mensajes",
+        initialSegment: "visitas",
+      },
+    };
+  }
+
+  if (/(reparaci[oó]n|repair)/.test(rawType) && unitId) {
+    return {
+      screen: "UnitRepairs",
+      params: {
+        unitId,
+        canUpdateStatus: isOwner,
+      },
+    };
+  }
+
+  if (/(renta|rent|pago|payment)/.test(rawType) && unitId) {
+    if (isOwner) {
+      return {
+        screen: "RentControl",
+        params: { unitId, ...(periodo ? { periodo } : {}) },
+      };
+    }
+    return {
+      screen: "MyRent",
+      params: { unitId, ...(periodo ? { periodo } : {}) },
+    };
+  }
+
+  if (typeof rawData.expedienteId === "string" && rawData.expedienteId.trim()) {
+    return {
+      screen: "AdminVerificationDetail",
+      params: { expedienteId: rawData.expedienteId.trim() },
+    };
+  }
+
+  if (/(verificaci[oó]n|verification)/.test(rawType)) {
+    return isAdmin ? { screen: "AdminVerificationList" } : { screen: "MyVerification" };
+  }
+
+  if (unitId) {
     return {
       screen: "ListingDetail",
-      params: {
-        unitId: rawData.unitId.trim(),
-      },
+      params: { unitId },
     };
   }
+
   return { screen: "Notifications" };
 }
 

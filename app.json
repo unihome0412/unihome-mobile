@@ -2,6 +2,7 @@
   "expo": {
     "name": "UniHome",
     "slug": "unihome-mobile",
+    "scheme": "unihome",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",

@@ -81,7 +81,7 @@ describe("Aislamiento estricto por rol y responsividad", () => {
         unitId: "u-1",
         titulo: "Fuga de agua",
         descripcion: "Gotea debajo del lavabo",
-        estado: 0,
+        estado: "Pendiente",
         reportadoPorNombreCompleto: "Estudiante Demo",
         creadoEn: "2026-11-25T10:00:00Z",
       },

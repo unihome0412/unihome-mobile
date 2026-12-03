@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -11,16 +11,23 @@ import {
   TextInput,
   View,
 } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Button, Icon, Note, PageHeader, Tag } from "../components/ui";
 import {
   ApiError,
   authApi,
+  type ConversacionResumenResponse,
   type CursorMensajesResponse,
   type MensajeItemResponse,
   type NotificacionResponse,
 } from "../services/authApi";
-import { sessionStorage } from "../services/sessionStorage";
+import {
+  getAccountIdFromToken,
+  isAdminToken,
+  isSameAccountId,
+  sessionStorage,
+} from "../services/sessionStorage";
 import { colors, fonts } from "../theme/tokens";
 import { RootStackParamList } from "../../App";
 
@@ -53,6 +60,77 @@ function mergeMessagesChronologically(
   );
 }
 
+const INVITE_COMMON_WORDS = new Set([
+  "UNIHOMES",
+  "UNIRMEYA",
+  "HABITACI",
+  "DEPARTAM",
+  "RESIDENC",
+  "ESTUDIAN",
+  "ARRENDAD",
+  "MENSUALE",
+  "VIGENCIA",
+]);
+
+/**
+ * Detecta un código de invitación real dentro del texto de un mensaje de chat.
+ * Soporta códigos oficiales del backend (8 caracteres del alfabeto sin 0/O/1/I/L)
+ * y códigos con prefijo UH (ej. UH302-2026) cuando existe contexto de invitación.
+ */
+export function extractInviteCodeFromMessage(text: string): string | null {
+  if (!text) return null;
+
+  const templateMatch = text.match(
+    /en\s+UniHome:\s*([23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}|UH[A-Z0-9-]{4,12})\b/i
+  );
+  if (templateMatch?.[1]) {
+    return templateMatch[1].toUpperCase();
+  }
+
+  if (!/(c[oó]digo|invitaci[oó]n|vincularte|unirme)/i.test(text)) {
+    return null;
+  }
+
+  const demoMatch = text.match(/\b(UH[A-Z0-9]{2,6}-[A-Z0-9]{2,6})\b/i);
+  if (demoMatch?.[1]) {
+    return demoMatch[1].toUpperCase();
+  }
+
+  const tokens = text.match(/\b[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}\b/g);
+  if (!tokens) return null;
+  for (const token of tokens) {
+    if (!INVITE_COMMON_WORDS.has(token)) {
+      return token;
+    }
+  }
+  return null;
+}
+
+export interface PaymentNoticeMatch {
+  periodo: string;
+  montoLabel?: string;
+}
+
+export function extractPaymentNoticeFromMessage(
+  text: string | null | undefined
+): PaymentNoticeMatch | null {
+  if (!text) return null;
+  const hasPaymentIntent =
+    /(?:ya\s+realic[eé]\s+el\s+pago|aviso\s+de\s+pago|realic[eé]\s+mi\s+pago|comprobante\s+de\s+pago)/i.test(
+      text
+    );
+  if (!hasPaymentIntent) return null;
+
+  const periodMatch = text.match(/\b(20\d{2}-(?:0[1-9]|1[0-2]))\b/);
+  if (!periodMatch?.[1]) return null;
+
+  const amountMatch = text.match(/(\$[\d,]+(?:\.\d{1,2})?\s*MXN)/i);
+  return {
+    periodo: periodMatch[1],
+    montoLabel: amountMatch?.[1],
+  };
+}
+
 type ChatThreadProps = NativeStackScreenProps<RootStackParamList, "ChatThread">;
 
 /**
@@ -61,22 +139,128 @@ type ChatThreadProps = NativeStackScreenProps<RootStackParamList, "ChatThread">;
  * - POST /api/v1/conversaciones/{conversationId}/mensajes (envío con control 429)
  */
 export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route }) => {
-  const { conversationId, otherName, unitTitle, otherAccountId } = route.params;
+  const {
+    conversationId,
+    otherName,
+    unitTitle,
+    otherAccountId,
+    unitId,
+    initialDraft,
+  } = route.params;
 
+  const tokenAccountId = getAccountIdFromToken(sessionStorage.getAccessToken());
   const [messages, setMessages] = useState<MensajeItemResponse[]>([]);
   const [cursor, setCursor] = useState<CursorMensajesResponse | null>(null);
   const [serverAviso, setServerAviso] = useState<string | null>(null);
-  const [myAccountId, setMyAccountId] = useState<string | null>(null);
+  const [myAccountId, setMyAccountId] = useState<string | null>(tokenAccountId);
+  const myAccountIdRef = useRef<string | null>(tokenAccountId);
+
+  useEffect(() => {
+    myAccountIdRef.current = myAccountId;
+  }, [myAccountId]);
 
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft ?? "");
+  useEffect(() => {
+    if (!initialDraft) return;
+    const timer = setTimeout(() => {
+      setDraft(initialDraft);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialDraft]);
   const [sending, setSending] = useState(false);
   const [rateLimitNotice, setRateLimitNotice] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [linkedUnitIds, setLinkedUnitIds] = useState<string[]>(() =>
+    typeof sessionStorage.getLinkedUnitIdsSync === "function"
+      ? sessionStorage.getLinkedUnitIdsSync()
+      : []
+  );
+  const [ownedUnitIds, setOwnedUnitIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!unitId) return;
+    let active = true;
+    const now = new Date();
+    const currentPeriodo = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const storedPromise =
+      typeof sessionStorage.getLinkedUnitIds === "function"
+        ? sessionStorage.getLinkedUnitIds()
+        : Promise.resolve([] as string[]);
+    const summaryPromise =
+      typeof authApi.obtenerMiResumenRenta === "function"
+        ? Promise.resolve(authApi.obtenerMiResumenRenta(currentPeriodo)).catch(
+            () => null
+          )
+        : Promise.resolve(null);
+    const propsPromise =
+      typeof authApi.listarMisPropiedades === "function"
+        ? Promise.resolve(authApi.listarMisPropiedades()).catch(() => [])
+        : Promise.resolve([]);
+
+    Promise.all([storedPromise, summaryPromise, propsPromise]).then(
+      ([storedIds, summaryRes, propsList]) => {
+        if (!active) return;
+        const fromSummary = Array.isArray(summaryRes?.comoInquilino)
+          ? summaryRes.comoInquilino.map((i) => i.unitId)
+          : [];
+        for (const id of fromSummary) {
+          sessionStorage.addLinkedUnitId?.(id);
+        }
+        setLinkedUnitIds((prev) =>
+          Array.from(new Set([...prev, ...storedIds, ...fromSummary]))
+        );
+        const owned = Array.isArray(propsList)
+          ? propsList.flatMap((p) => p.habitaciones.map((h) => h.id))
+          : [];
+        setOwnedUnitIds(owned);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [unitId]);
+
+  const handleCopyInviteFromBubble = async (msgId: string, code: string) => {
+    try {
+      await Clipboard.setStringAsync(code);
+    } catch {
+      // Continuar con confirmación visual en entorno sin portapapeles nativo
+    }
+    setCopiedMsgId(msgId);
+  };
+
+  const syncConversationReadState = useCallback(
+    (sorted: MensajeItemResponse[]) => {
+      const lastMsg = sorted.length > 0 ? sorted[sorted.length - 1] : undefined;
+      const currentAccountId =
+        myAccountIdRef.current ||
+        getAccountIdFromToken(sessionStorage.getAccessToken());
+      if (
+        lastMsg &&
+        (isSameAccountId(lastMsg.remitenteAccountId, currentAccountId) ||
+          (Boolean(otherAccountId) &&
+            !isSameAccountId(lastMsg.remitenteAccountId, otherAccountId)))
+      ) {
+        sessionStorage.markOwnLastMessage(
+          conversationId,
+          lastMsg.texto,
+          lastMsg.enviadoEn
+        );
+      }
+      void sessionStorage.markConversationRead(
+        conversationId,
+        lastMsg?.enviadoEn,
+        lastMsg?.texto
+      );
+    },
+    [conversationId, otherAccountId]
+  );
 
   const loadInitialMessages = useCallback(
     async (isRefresh = false) => {
@@ -94,8 +278,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
         setMessages(sorted);
         setCursor(page.siguienteCursor ?? null);
         setServerAviso(page.aviso || null);
-        const latestIso = sorted.length > 0 ? sorted[sorted.length - 1].enviadoEn : undefined;
-        void sessionStorage.markConversationRead(conversationId, latestIso);
+        syncConversationReadState(sorted);
       } catch (err) {
         if (err instanceof ApiError) {
           setErrorMsg(err.detail || err.message);
@@ -107,7 +290,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
         setRefreshing(false);
       }
     },
-    [conversationId]
+    [conversationId, syncConversationReadState]
   );
 
   useEffect(() => {
@@ -120,8 +303,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
         setMessages(sorted);
         setCursor(page.siguienteCursor ?? null);
         setServerAviso(page.aviso || null);
-        const latestIso = sorted.length > 0 ? sorted[sorted.length - 1].enviadoEn : undefined;
-        void sessionStorage.markConversationRead(conversationId, latestIso);
+        syncConversationReadState(sorted);
         setErrorMsg(null);
       })
       .catch((err) => {
@@ -138,7 +320,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
     return () => {
       active = false;
     };
-  }, [conversationId]);
+  }, [conversationId, syncConversationReadState]);
 
   const handleLoadOlder = async () => {
     if (!cursor || loadingOlder) {
@@ -180,7 +362,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
       const sent = await authApi.enviarMensajeConversacion(conversationId, trimmed);
       setMyAccountId(sent.remitenteAccountId);
       sessionStorage.markOwnLastMessage(conversationId, sent.texto, sent.enviadoEn);
-      void sessionStorage.markConversationRead(conversationId, sent.enviadoEn);
+      void sessionStorage.markConversationRead(conversationId, sent.enviadoEn, sent.texto);
       setMessages((prev) =>
         mergeMessagesChronologically(prev, [
           {
@@ -283,11 +465,19 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
         ) : (
           <View style={styles.messagesList}>
             {messages.map((msg) => {
-              const isMine = myAccountId
-                ? msg.remitenteAccountId === myAccountId
+              const effectiveMyId =
+                myAccountId || getAccountIdFromToken(sessionStorage.getAccessToken());
+              const isMine = effectiveMyId
+                ? isSameAccountId(msg.remitenteAccountId, effectiveMyId)
                 : otherAccountId
-                ? msg.remitenteAccountId !== otherAccountId
+                ? !isSameAccountId(msg.remitenteAccountId, otherAccountId)
                 : false;
+              const inviteCode = extractInviteCodeFromMessage(msg.texto);
+              const paymentNotice =
+                !isMine && unitId && ownedUnitIds.includes(unitId)
+                  ? extractPaymentNoticeFromMessage(msg.texto)
+                  : null;
+              const isCopied = copiedMsgId === msg.id;
 
               return (
                 <View
@@ -311,6 +501,163 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
                     >
                       {msg.texto}
                     </Text>
+
+                    {inviteCode ? (
+                      <View
+                        style={[
+                          styles.inviteBubbleBox,
+                          isMine
+                            ? styles.inviteBubbleBoxMine
+                            : styles.inviteBubbleBoxOther,
+                        ]}
+                      >
+                        <View style={styles.inviteCodeRow}>
+                          <Icon
+                            name="key"
+                            size={14}
+                            color={isMine ? colors.white : colors.coralDark}
+                          />
+                          <Text
+                            selectable
+                            style={[
+                              styles.inviteBubbleCode,
+                              isMine
+                                ? styles.inviteBubbleCodeMine
+                                : styles.inviteBubbleCodeOther,
+                            ]}
+                          >
+                            {inviteCode}
+                          </Text>
+                        </View>
+                        <View style={styles.inviteActionsRow}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Copiar código ${inviteCode}`}
+                            onPress={() =>
+                              void handleCopyInviteFromBubble(msg.id, inviteCode)
+                            }
+                            style={[
+                              styles.inviteActionChip,
+                              isMine
+                                ? styles.inviteActionChipMine
+                                : styles.inviteActionChipOther,
+                            ]}
+                          >
+                            <Icon
+                              name={isCopied ? "check" : "file"}
+                              size={13}
+                              color={isMine ? colors.coralDark : colors.white}
+                            />
+                            <Text
+                              style={[
+                                styles.inviteActionChipText,
+                                isMine
+                                  ? styles.inviteActionChipTextMine
+                                  : styles.inviteActionChipTextOther,
+                              ]}
+                            >
+                              {isCopied ? "¡Copiado!" : "Copiar código"}
+                            </Text>
+                          </Pressable>
+
+                          {!isMine ? (
+                            unitId && linkedUnitIds.includes(unitId) ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="Ya vinculado, ver mi renta"
+                                onPress={() =>
+                                  navigation.navigate("MyRent", {
+                                    unitId,
+                                    title: unitTitle,
+                                  })
+                                }
+                                style={styles.inviteLinkedChip}
+                              >
+                                <Icon
+                                  name="check"
+                                  size={13}
+                                  color={colors.mintDark}
+                                />
+                                <Text style={styles.inviteLinkedChipText}>
+                                  Ya vinculado · Ver mi renta
+                                </Text>
+                              </Pressable>
+                            ) : (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="Ir a vincularme con este código"
+                                onPress={() =>
+                                  navigation.navigate("JoinUnit", {
+                                    initialCode: inviteCode,
+                                  })
+                                }
+                                style={styles.inviteJoinChip}
+                              >
+                                <Text style={styles.inviteJoinChipText}>
+                                  Ir a vincularme
+                                </Text>
+                                <Icon
+                                  name="arrowRight"
+                                  size={13}
+                                  color={colors.coralDark}
+                                />
+                              </Pressable>
+                            )
+                          ) : null}
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {paymentNotice && unitId ? (
+                      <View
+                        style={[
+                          styles.inviteBubbleBox,
+                          styles.inviteBubbleBoxOther,
+                        ]}
+                      >
+                        <View style={styles.inviteCodeRow}>
+                          <Icon
+                            name="wallet"
+                            size={14}
+                            color={colors.coralDark}
+                          />
+                          <Text style={styles.paymentNoticeLabel}>
+                            Aviso de pago · {paymentNotice.periodo}
+                            {paymentNotice.montoLabel
+                              ? ` · ${paymentNotice.montoLabel}`
+                              : ""}
+                          </Text>
+                        </View>
+                        <View style={styles.inviteActionsRow}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Ir a registrar pago ${paymentNotice.periodo}`}
+                            onPress={() =>
+                              navigation.navigate("RentControl", {
+                                unitId,
+                                periodo: paymentNotice.periodo,
+                                title: unitTitle,
+                              })
+                            }
+                            style={[
+                              styles.inviteActionChip,
+                              styles.inviteActionChipOther,
+                            ]}
+                          >
+                            <Icon name="check" size={13} color={colors.white} />
+                            <Text
+                              style={[
+                                styles.inviteActionChipText,
+                                styles.inviteActionChipTextOther,
+                              ]}
+                            >
+                              Ir a registrar pago ({paymentNotice.periodo})
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ) : null}
+
                     <Text
                       style={[
                         styles.bubbleTime,
@@ -385,11 +732,40 @@ type NotificationsProps = NativeStackScreenProps<RootStackParamList, "Notificati
  * Pantalla de Notificaciones conectada a:
  * - GET /api/v1/notificaciones
  */
+function resolveNotificationMeta(notif: NotificacionResponse): {
+  label: string;
+  tone: "mint" | "gold" | "coral" | "slate";
+} {
+  const text = notif.mensaje.toLowerCase();
+  if (/(mensaje|chat|conversaci[oó]n|escribi[oó])/.test(text)) {
+    return { label: "Mensaje", tone: "mint" };
+  }
+  if (/(visita|cita|agend[oó]|recorrido)/.test(text)) {
+    return { label: "Visita", tone: "mint" };
+  }
+  if (/(reparaci[oó]n|reporte|falla|mantenimiento|atendido)/.test(text)) {
+    return { label: "Reparación", tone: "coral" };
+  }
+  if (notif.periodo || /(renta|pago|cuota|abono|saldo|corte)/.test(text)) {
+    return { label: "Renta", tone: "gold" };
+  }
+  if (/(verificaci[oó]n|expediente|ine|comprobante|dictamen)/.test(text)) {
+    return { label: "Verificación", tone: "gold" };
+  }
+  if (/(publicaci[oó]n|espacio|aprobada|rechazada)/.test(text)) {
+    return { label: "Publicación", tone: "mint" };
+  }
+  return { label: `Aviso #${notif.tipo}`, tone: "slate" };
+}
+
 export const NotificationsScreen: React.FC<NotificationsProps> = ({ navigation }) => {
   const [items, setItems] = useState<NotificacionResponse[]>([]);
+  const [ownedUnitIds, setOwnedUnitIds] = useState<string[]>([]);
+  const [conversations, setConversations] = useState<ConversacionResumenResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const isAdmin = isAdminToken(sessionStorage.getAccessToken());
 
   const loadNotifications = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -399,8 +775,28 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({ navigation }
     }
     setErrorMsg(null);
     try {
-      const data = await authApi.listarNotificaciones();
-      setItems(Array.isArray(data) ? data : []);
+      const [data, propsList, convList] = await Promise.all([
+        authApi.listarNotificaciones(),
+        !isAdmin && typeof authApi.listarMisPropiedades === "function"
+          ? Promise.resolve(authApi.listarMisPropiedades()).catch(() => [])
+          : Promise.resolve([]),
+        !isAdmin && typeof authApi.listarConversaciones === "function"
+          ? Promise.resolve(authApi.listarConversaciones()).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      const safe = Array.isArray(data) ? data : [];
+      setItems(safe);
+      setOwnedUnitIds(
+        Array.isArray(propsList)
+          ? propsList.flatMap((p) => p.habitaciones.map((h) => h.id))
+          : []
+      );
+      setConversations(Array.isArray(convList) ? convList : []);
+      const maxCreatedTs = safe.reduce((acc, n) => {
+        const ts = Date.parse(n.creadoEn);
+        return Number.isNaN(ts) ? acc : Math.max(acc, ts);
+      }, Date.now());
+      void sessionStorage.markNotificationsSeen(maxCreatedTs);
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.detail || err.message);
@@ -411,15 +807,34 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({ navigation }
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     let active = true;
-    authApi
-      .listarNotificaciones()
-      .then((data) => {
+    Promise.all([
+      authApi.listarNotificaciones(),
+      !isAdmin && typeof authApi.listarMisPropiedades === "function"
+        ? Promise.resolve(authApi.listarMisPropiedades()).catch(() => [])
+        : Promise.resolve([]),
+      !isAdmin && typeof authApi.listarConversaciones === "function"
+        ? Promise.resolve(authApi.listarConversaciones()).catch(() => [])
+        : Promise.resolve([]),
+    ])
+      .then(([data, propsList, convList]) => {
         if (!active) return;
-        setItems(Array.isArray(data) ? data : []);
+        const safe = Array.isArray(data) ? data : [];
+        setItems(safe);
+        setOwnedUnitIds(
+          Array.isArray(propsList)
+            ? propsList.flatMap((p) => p.habitaciones.map((h) => h.id))
+            : []
+        );
+        setConversations(Array.isArray(convList) ? convList : []);
+        const maxCreatedTs = safe.reduce((acc, n) => {
+          const ts = Date.parse(n.creadoEn);
+          return Number.isNaN(ts) ? acc : Math.max(acc, ts);
+        }, Date.now());
+        void sessionStorage.markNotificationsSeen(maxCreatedTs);
         setErrorMsg(null);
       })
       .catch((err) => {
@@ -436,7 +851,102 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({ navigation }
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAdmin]);
+
+  const handlePressNotification = (notif: NotificacionResponse) => {
+    const text = notif.mensaje.toLowerCase();
+    const isOwner = Boolean(notif.unitId && ownedUnitIds.includes(notif.unitId));
+
+    if (/(mensaje|chat|conversaci[oó]n|escribi[oó])/.test(text)) {
+      const convMatch = notif.unitId
+        ? conversations.find((c) => c.unidadId === notif.unitId)
+        : conversations[0];
+      if (convMatch) {
+        navigation.navigate("ChatThread", {
+          conversationId: convMatch.conversacionId,
+          otherName: convMatch.otroNombreCompleto,
+          unitTitle: `${convMatch.tipoUnidad} · $${convMatch.precioMensualPorLugarMxn}/mes`,
+          otherAccountId: convMatch.otroAccountId,
+          unitId: convMatch.unidadId,
+        });
+        return;
+      }
+      navigation.navigate("FirstEntry", {
+        initialTab: "Mensajes",
+        initialSegment: "chats",
+      });
+      return;
+    }
+
+    if (/(visita|cita|agend[oó]|recorrido)/.test(text)) {
+      navigation.navigate("FirstEntry", {
+        initialTab: "Mensajes",
+        initialSegment: "visitas",
+      });
+      return;
+    }
+
+    if (/(reparaci[oó]n|reporte|falla|mantenimiento|atendido)/.test(text)) {
+      if (notif.unitId) {
+        navigation.navigate("UnitRepairs", {
+          unitId: notif.unitId,
+          canUpdateStatus: isOwner,
+        });
+        return;
+      }
+      if (ownedUnitIds.length > 0) {
+        navigation.navigate("MyProperties");
+        return;
+      }
+      navigation.navigate("FirstEntry", { initialTab: "Perfil" });
+      return;
+    }
+
+    if (notif.periodo || /(renta|pago|cuota|abono|saldo|corte)/.test(text)) {
+      if (notif.unitId) {
+        if (isOwner) {
+          navigation.navigate("RentControl", {
+            unitId: notif.unitId,
+            periodo: notif.periodo ?? undefined,
+          });
+        } else {
+          navigation.navigate("MyRent", {
+            unitId: notif.unitId,
+            periodo: notif.periodo ?? undefined,
+          });
+        }
+        return;
+      }
+      navigation.navigate("RentSummary", {
+        isApprovedLandlord: ownedUnitIds.length > 0,
+        isLinkedTenant: ownedUnitIds.length === 0,
+      });
+      return;
+    }
+
+    if (/(verificaci[oó]n|expediente|ine|comprobante|dictamen)/.test(text)) {
+      if (isAdmin) {
+        navigation.navigate("AdminVerificationList");
+      } else {
+        navigation.navigate("MyVerification");
+      }
+      return;
+    }
+
+    if (isAdmin) {
+      navigation.navigate("AdminVerificationList");
+      return;
+    }
+    if (notif.unitId && isOwner) {
+      navigation.navigate("UnitManagement", { unitId: notif.unitId });
+      return;
+    }
+    if (notif.unitId) {
+      navigation.navigate("ListingDetail", { unitId: notif.unitId });
+      return;
+    }
+    navigation.navigate("FirstEntry", { initialTab: "Explorar" });
+  };
 
   return (
     <View style={styles.screen}>
@@ -490,28 +1000,43 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({ navigation }
           </View>
         ) : (
           <View style={styles.notifList}>
-            {items.map((notif) => (
-              <View key={notif.id} style={styles.notifCard}>
-                <View style={styles.notifHeader}>
-                  <Tag tone="mint">Aviso #{notif.tipo}</Tag>
-                  <Text style={styles.notifTime}>
-                    {formatTimestampShort(notif.creadoEn)}
-                  </Text>
-                </View>
-
-                <Text style={styles.notifMessage}>{notif.mensaje}</Text>
-
-                {notif.periodo ? (
-                  <Text style={styles.notifMeta}>Periodo: {notif.periodo}</Text>
-                ) : null}
-
-                {notif.aviso ? (
-                  <View style={styles.notifDisclaimerWrap}>
-                    <Text style={styles.notifDisclaimer}>{notif.aviso}</Text>
+            {items.map((notif) => {
+              const meta = resolveNotificationMeta(notif);
+              return (
+                <Pressable
+                  key={notif.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Abrir notificación: ${notif.mensaje}`}
+                  onPress={() => handlePressNotification(notif)}
+                  style={({ pressed }) => [
+                    styles.notifCard,
+                    pressed ? styles.notifCardPressed : null,
+                  ]}
+                >
+                  <View style={styles.notifHeader}>
+                    <Tag tone={meta.tone}>{meta.label}</Tag>
+                    <View style={styles.notifHeaderRight}>
+                      <Text style={styles.notifTime}>
+                        {formatTimestampShort(notif.creadoEn)}
+                      </Text>
+                      <Icon name="chevRight" size={16} color={colors.slate400} />
+                    </View>
                   </View>
-                ) : null}
-              </View>
-            ))}
+
+                  <Text style={styles.notifMessage}>{notif.mensaje}</Text>
+
+                  {notif.periodo ? (
+                    <Text style={styles.notifMeta}>Periodo: {notif.periodo}</Text>
+                  ) : null}
+
+                  {notif.aviso ? (
+                    <View style={styles.notifDisclaimerWrap}>
+                      <Text style={styles.notifDisclaimer}>{notif.aviso}</Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              );
+            })}
           </View>
         )}
       </ScrollView>
@@ -622,6 +1147,83 @@ const styles = StyleSheet.create({
   bubbleTimeOther: {
     color: colors.slate500,
   },
+  inviteBubbleBox: {
+    marginTop: 6,
+    marginBottom: 2,
+    borderRadius: 12,
+    padding: 10,
+    gap: 8,
+  },
+  inviteBubbleBoxMine: {
+    backgroundColor: "rgba(255, 255, 255, 0.16)",
+  },
+  inviteBubbleBoxOther: {
+    backgroundColor: colors.paper,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  inviteCodeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  inviteBubbleCode: {
+    fontSize: 15,
+    fontWeight: "800",
+    letterSpacing: 1.8,
+    fontFamily: fonts.display,
+  },
+  inviteBubbleCodeMine: {
+    color: colors.white,
+  },
+  inviteBubbleCodeOther: {
+    color: colors.ink,
+  },
+  inviteActionsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  inviteActionChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+    minHeight: 34,
+  },
+  inviteActionChipMine: {
+    backgroundColor: colors.white,
+  },
+  inviteActionChipOther: {
+    backgroundColor: colors.coralDark,
+  },
+  inviteActionChipText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  inviteActionChipTextMine: {
+    color: colors.coralDark,
+  },
+  inviteActionChipTextOther: {
+    color: colors.white,
+  },
+  inviteJoinChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+    minHeight: 34,
+    backgroundColor: colors.coralSoft,
+  },
+  inviteJoinChipText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.coralDark,
+  },
   composerAlertWrap: {
     paddingHorizontal: 16,
     paddingBottom: 8,
@@ -674,11 +1276,19 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 8,
   },
+  notifCardPressed: {
+    backgroundColor: colors.slate50,
+  },
   notifHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
+  },
+  notifHeaderRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   notifTime: {
     fontSize: 12,
@@ -705,5 +1315,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.slate500,
     lineHeight: 17,
+  },
+  inviteLinkedChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+    minHeight: 34,
+    backgroundColor: colors.mintSoft,
+    borderWidth: 1,
+    borderColor: "#c2e4dd",
+  },
+  inviteLinkedChipText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.mintDark,
+  },
+  paymentNoticeLabel: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: colors.ink,
+    flexShrink: 1,
   },
 });

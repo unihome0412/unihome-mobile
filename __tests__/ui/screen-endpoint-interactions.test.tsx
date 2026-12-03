@@ -231,12 +231,16 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       );
     });
 
+    const now = new Date();
+    const targetIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+
     const root = tree!.root;
     act(() => {
       root.findByProps({ accessibilityLabel: "Monto recibido" }).props.onChangeText("1800");
-      root
-        .findByProps({ accessibilityLabel: "Fecha de recepción" })
-        .props.onChangeText("2026-11-26");
+      root.findByProps({ accessibilityLabel: "Seleccionar fecha de recepción" }).props.onPress();
+    });
+    act(() => {
+      root.findByProps({ accessibilityLabel: `Elegir ${targetIso}` }).props.onPress();
     });
 
     await act(async () => {
@@ -247,9 +251,14 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       "unit-001",
       "2026-11",
       "acc-100",
-      { montoMxn: 1800, fechaRecepcion: "2026-11-26" }
+      { montoMxn: 1800, fechaRecepcion: targetIso }
     );
-    expect(collectAllText(root)).toContain("Pago registrado correctamente.");
+    expect(navigation.navigate).toHaveBeenCalledWith("RentControl", {
+      unitId: "unit-001",
+      periodo: "2026-11",
+      title: undefined,
+      paymentNotice: "Pago de $1,800 MXN registrado correctamente.",
+    });
   });
 
   test("CreateRepairScreen envía POST crearReparacionUnidad y limpia el formulario", async () => {
@@ -258,7 +267,7 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       unitId: "unit-001",
       titulo: "Fuga de agua",
       descripcion: "Gotea la tubería del baño",
-      estado: 0,
+      estado: "Pendiente",
       foto: null,
       reportadoPorAccountId: "acc-100",
       reportadoPorNombreCompleto: "Valeria Sánchez",
@@ -344,13 +353,13 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
     });
     expect(authApi.actualizarMantenimientoUnidad).toHaveBeenCalledWith("unit-001", true);
 
-    // Ahora probar cambio de estado en UnitRepairsScreen
+    // Ahora probar cambio de estado en UnitRepairsScreen con enums string v1.9.0 y mensajes legibles en 400/403
     const repBase: ReparacionResponse = {
       id: "rep-001",
       unitId: "unit-001",
       titulo: "Fuga en lavabo",
       descripcion: "Gotea al cerrar",
-      estado: 0,
+      estado: "Pendiente",
       foto: null,
       reportadoPorAccountId: "acc-100",
       reportadoPorNombreCompleto: "Valeria",
@@ -358,10 +367,29 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       actualizadoEn: "2026-11-25T10:00:00Z",
     };
     (authApi.listarReparacionesUnidad as jest.Mock).mockResolvedValueOnce([repBase]);
-    (authApi.cambiarEstadoReparacionUnidad as jest.Mock).mockResolvedValueOnce({
-      ...repBase,
-      estado: 1,
-    });
+    (authApi.cambiarEstadoReparacionUnidad as jest.Mock)
+      .mockResolvedValueOnce({
+        ...repBase,
+        estado: "EnProceso",
+      })
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 400,
+          message: "Revise los campos indicados en errors.",
+          detail: "Revise los campos indicados en errors.",
+        })
+      )
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 403,
+          message: "Forbidden",
+          detail: "La operación no está permitida.",
+        })
+      )
+      .mockResolvedValueOnce({
+        ...repBase,
+        estado: "Atendido",
+      });
 
     const navRep = createMockNavigation<"UnitRepairs">();
     const routeRep = createMockRoute("UnitRepairs", {
@@ -369,18 +397,54 @@ describe("Pruebas de Interacción Pantalla ↔ Endpoint (UI Integration Tests)",
       canUpdateStatus: true,
     });
 
-    let repTree: renderer.ReactTestRenderer | null = null;
+    let repTree!: renderer.ReactTestRenderer;
     await act(async () => {
       repTree = renderer.create(<UnitRepairsScreen navigation={navRep} route={routeRep} />);
     });
 
+    // El chip "Pendiente" actual inicia deshabilitado para no repetir peticiones
+    const initialPendingChip = findButtonByText(repTree.root, "Pendiente");
+    expect(initialPendingChip.props.disabled).toBe(true);
+
     await act(async () => {
-      await findButtonByText(repTree!.root, "En proceso").props.onPress();
+      await findButtonByText(repTree.root, "En proceso").props.onPress();
     });
     expect(authApi.cambiarEstadoReparacionUnidad).toHaveBeenCalledWith(
       "unit-001",
       "rep-001",
-      1
+      "EnProceso"
+    );
+
+    // Ahora "En proceso" está activo/deshabilitado
+    expect(findButtonByText(repTree.root, "En proceso").props.disabled).toBe(true);
+
+    // Probar manejo legible de 400 genérico ("Revise los campos indicados en errors.")
+    await act(async () => {
+      await findButtonByText(repTree.root, "Resuelto").props.onPress();
+    });
+    expect(collectAllText(repTree.root)).toContain(
+      "No pudimos actualizar el estado del reporte. Inténtalo nuevamente."
+    );
+    expect(collectAllText(repTree.root)).not.toContain(
+      "Revise los campos indicados en errors."
+    );
+
+    // Probar manejo legible de 403
+    await act(async () => {
+      await findButtonByText(repTree.root, "Resuelto").props.onPress();
+    });
+    expect(collectAllText(repTree.root)).toContain(
+      "Solo el arrendador titular de este espacio puede cambiar el estado del reporte."
+    );
+
+    // Finalmente marcar como "Atendido" ("Resuelto")
+    await act(async () => {
+      await findButtonByText(repTree.root, "Resuelto").props.onPress();
+    });
+    expect(authApi.cambiarEstadoReparacionUnidad).toHaveBeenLastCalledWith(
+      "unit-001",
+      "rep-001",
+      "Atendido"
     );
   });
 

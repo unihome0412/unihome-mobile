@@ -25,11 +25,8 @@ import { useAppData } from "../context/AppDataContext";
 import { useAuth } from "../context/AuthContext";
 import {
   evaluatePasswordRules,
-  MAX_NAME_LENGTH,
   MAX_PASSWORD_LENGTH,
-  sanitizeFullName,
   sanitizePhoneMX,
-  validateFullName,
 } from "../data/listingsCatalog";
 import {
   ApiError,
@@ -242,18 +239,13 @@ export const EditProfileScreen: React.FC<EditProfileProps> = ({ navigation }) =>
   const { userEmail } = useAuth();
   const { profile, phone, updateLocalProfile } = useAppData();
 
-  const [fullName, setFullName] = useState(profile?.nombreCompleto ?? "");
+  const [fullName] = useState(profile?.nombreCompleto ?? "");
   const [phoneInput, setPhoneInput] = useState(phone);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleSave = () => {
-    const nameErr = validateFullName(fullName);
-    if (nameErr) {
-      setErrorMsg(nameErr);
-      return;
-    }
-    const cleanName = fullName.trim();
+    setErrorMsg(null);
     const cleanPhone = sanitizePhoneMX(phoneInput);
     if (phoneInput.trim().length > 0 && cleanPhone.length !== 10) {
       setErrorMsg("Ingresa un teléfono válido de 10 dígitos o déjalo vacío.");
@@ -261,18 +253,19 @@ export const EditProfileScreen: React.FC<EditProfileProps> = ({ navigation }) =>
     }
     setErrorMsg(null);
     updateLocalProfile({
-      nombreCompleto: cleanName,
       telefono: cleanPhone,
     });
     setPhoneInput(cleanPhone);
-    setSavedNotice("Datos personales actualizados en tu sesión.");
+    setSavedNotice(
+      "Teléfono guardado solo en esta sesión local. El servidor aún no cuenta con edición remota de perfil, por lo que no se sincroniza con otros usuarios ni tras cerrar sesión."
+    );
   };
 
   return (
     <View style={styles.screen}>
       <PageHeader
         title="Editar datos personales"
-        subtitle="Mantén tu información de contacto al día"
+        subtitle="Consulta tu titularidad y teléfono de referencia local"
         onBack={() => navigation.goBack()}
       />
       <ScrollView
@@ -280,20 +273,20 @@ export const EditProfileScreen: React.FC<EditProfileProps> = ({ navigation }) =>
         contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={styles.mb14}>
+          <Note tone="gold" title="Datos de cuenta administrados en servidor">
+            Tu nombre y correo provienen de tu registro en UniHome (el backend actual no expone edición directa de perfil ni teléfono). El teléfono que captures aquí se usa únicamente como referencia local durante esta sesión.
+          </Note>
+        </View>
+
         <Field
           label="Nombre completo"
-          hint={`Solo letras y espacios (${fullName.length}/${MAX_NAME_LENGTH})`}
+          hint="Registrado en el servidor. Si requieres corrección, solicítala a soporte/administración."
         >
           <TextInput
-            style={inputStyle(false)}
-            placeholder="Tu nombre completo"
-            placeholderTextColor="#94a3b8"
-            maxLength={MAX_NAME_LENGTH}
+            style={[inputStyle(false), styles.disabledInput]}
             value={fullName}
-            onChangeText={(value) => {
-              setFullName(sanitizeFullName(value));
-              setErrorMsg(null);
-            }}
+            editable={false}
           />
         </Field>
 

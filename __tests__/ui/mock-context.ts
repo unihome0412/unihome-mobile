@@ -88,7 +88,22 @@ export const mockAppDataValue = {
   refreshFavorites: jest.fn().mockResolvedValue(undefined),
 
   visitRequests: [],
-  addVisitRequest: jest.fn(),
+  addVisitRequest: jest.fn(() => ({ ok: true })),
+  updateVisitRequestStatus: jest.fn(),
+  isVisitSlotOccupied: jest.fn(() => false),
+  landlordVisitSchedule: {
+    days: ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"] as (
+      | "Lun"
+      | "Mar"
+      | "Mié"
+      | "Jue"
+      | "Vie"
+      | "Sáb"
+      | "Dom"
+    )[],
+    slots: ["10:00", "11:00", "12:00", "16:00", "17:00"],
+  },
+  setLandlordVisitSchedule: jest.fn(),
 
   userReports: [],
   addUserReport: jest.fn(),

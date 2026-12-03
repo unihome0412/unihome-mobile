@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import * as SecureStore from "expo-secure-store";
 import {
   DEFAULT_PHOTOS,
   type ListingItem,
@@ -23,13 +24,159 @@ import { useAuth } from "./AuthContext";
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const VISITS_STORAGE_KEY = "unihome_visits_v1";
+const VISIT_SCHEDULE_STORAGE_KEY = "unihome_visit_schedule_v1";
+
+export type VisitRequestStatus =
+  | "Pendiente"
+  | "Confirmada"
+  | "Rechazada"
+  | "Cancelada";
+
+export type WeekdayCode = "Lun" | "Mar" | "Mié" | "Jue" | "Vie" | "Sáb" | "Dom";
+
+export const VISIT_WEEKDAYS: WeekdayCode[] = [
+  "Lun",
+  "Mar",
+  "Mié",
+  "Jue",
+  "Vie",
+  "Sáb",
+  "Dom",
+];
+
+export const VISIT_MORNING_SLOTS = ["09:00", "10:00", "11:00"];
+export const VISIT_AFTERNOON_SLOTS = [
+  "12:00",
+  "13:00",
+  "14:00",
+  "15:00",
+  "16:00",
+  "17:00",
+  "18:00",
+];
+
 export interface VisitRequestItem {
+  requestId?: string;
   id: string;
   unitName: string;
   landlord: string;
+  requesterName?: string;
+  requesterEmail?: string;
   day: string;
+  fechaIso?: string;
   time: string;
   note?: string;
+  cancelReason?: string;
+  status?: VisitRequestStatus;
+}
+
+export interface LandlordVisitSchedule {
+  days: WeekdayCode[];
+  slots: string[];
+  slotsByDay?: Partial<Record<WeekdayCode, string[]>>;
+}
+
+const DEFAULT_VISIT_DAYS: WeekdayCode[] = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+const DEFAULT_VISIT_SLOTS: string[] = ["10:00", "11:00", "12:00", "16:00", "17:00"];
+
+export function buildSlotsByDayFromLegacy(
+  days: WeekdayCode[],
+  slots: string[]
+): Record<WeekdayCode, string[]> {
+  const map = {} as Record<WeekdayCode, string[]>;
+  for (const d of VISIT_WEEKDAYS) {
+    map[d] = days.includes(d) ? [...slots] : [];
+  }
+  return map;
+}
+
+export function getSlotsForWeekday(
+  schedule: LandlordVisitSchedule | undefined,
+  day: WeekdayCode
+): string[] {
+  if (!schedule) return [...DEFAULT_VISIT_SLOTS];
+  if (schedule.slotsByDay && Array.isArray(schedule.slotsByDay[day])) {
+    return schedule.slotsByDay[day]!;
+  }
+  return schedule.days.includes(day) ? schedule.slots : [];
+}
+
+export function formatVisitScheduleSummary(schedule: LandlordVisitSchedule): string {
+  const activeDays = schedule.days.filter((d) => getSlotsForWeekday(schedule, d).length > 0);
+  if (activeDays.length === 0) {
+    return "Sin días activos · Configura tus horarios";
+  }
+  const firstSlots = [...getSlotsForWeekday(schedule, activeDays[0])].sort();
+  const firstKey = firstSlots.join(",");
+  const allEqual = activeDays.every(
+    (d) => [...getSlotsForWeekday(schedule, d)].sort().join(",") === firstKey
+  );
+  const daysLabel = activeDays.length === 1 ? "1 día activo" : `${activeDays.length} días activos`;
+  if (allEqual) {
+    const slotsLabel =
+      firstSlots.length === 1 ? "1 horario" : `${firstSlots.length} horarios`;
+    return `${daysLabel} · ${slotsLabel} (9:00–19:00)`;
+  }
+  return `${daysLabel} · Horarios personalizados`;
+}
+
+export interface UpcomingVisitDateOption {
+  label: string;
+  weekday: WeekdayCode;
+  fechaIso: string;
+  slots: string[];
+}
+
+const JS_DAY_TO_WEEKDAY_MAP: WeekdayCode[] = [
+  "Dom",
+  "Lun",
+  "Mar",
+  "Mié",
+  "Jue",
+  "Vie",
+  "Sáb",
+];
+
+const MONTHS_SHORT_ES = [
+  "ene",
+  "feb",
+  "mar",
+  "abr",
+  "may",
+  "jun",
+  "jul",
+  "ago",
+  "sep",
+  "oct",
+  "nov",
+  "dic",
+];
+
+export function buildUpcomingVisitDates(
+  schedule: LandlordVisitSchedule | undefined,
+  limit = 7
+): UpcomingVisitDateOption[] {
+  const result: UpcomingVisitDateOption[] = [];
+  const today = new Date();
+  for (let offset = 1; offset <= 14 && result.length < limit; offset++) {
+    const candidate = new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() + offset
+    );
+    const weekday = JS_DAY_TO_WEEKDAY_MAP[candidate.getDay()];
+    const yyyy = candidate.getFullYear();
+    const mm = String(candidate.getMonth() + 1).padStart(2, "0");
+    const dd = String(candidate.getDate()).padStart(2, "0");
+    result.push({
+      label: `${weekday} ${candidate.getDate()} ${MONTHS_SHORT_ES[candidate.getMonth()]}`,
+      weekday,
+      fechaIso: `${yyyy}-${mm}-${dd}`,
+      slots: getSlotsForWeekday(schedule, weekday),
+    });
+  }
+  return result;
 }
 
 export interface UserReportItem {
@@ -144,7 +291,15 @@ interface AppDataContextValue {
   refreshFavorites: () => Promise<void>;
 
   visitRequests: VisitRequestItem[];
-  addVisitRequest: (visit: VisitRequestItem) => void;
+  addVisitRequest: (visit: VisitRequestItem) => { ok: boolean; error?: string };
+  updateVisitRequestStatus: (
+    requestId: string,
+    nextStatus: VisitRequestStatus,
+    cancelReason?: string
+  ) => void;
+  isVisitSlotOccupied: (unitId: string, dayLabelOrIso: string, time: string) => boolean;
+  landlordVisitSchedule: LandlordVisitSchedule;
+  setLandlordVisitSchedule: React.Dispatch<React.SetStateAction<LandlordVisitSchedule>>;
 
   userReports: UserReportItem[];
   addUserReport: (report: UserReportItem) => void;
@@ -232,6 +387,83 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const inFlightEnsureFavoriteIdsRef = useRef<Set<string>>(new Set());
   const [totalFavoritesCount, setTotalFavoritesCount] = useState(0);
   const [visitRequests, setVisitRequests] = useState<VisitRequestItem[]>([]);
+  const [landlordVisitSchedule, setLandlordVisitScheduleState] =
+    useState<LandlordVisitSchedule>({
+      days: [...DEFAULT_VISIT_DAYS],
+      slots: [...DEFAULT_VISIT_SLOTS],
+      slotsByDay: buildSlotsByDayFromLegacy(DEFAULT_VISIT_DAYS, DEFAULT_VISIT_SLOTS),
+    });
+
+  const hydrateLocalVisits = useCallback(async (isMounted?: () => boolean) => {
+    const [rawVisits, rawSchedule] = await Promise.all([
+      SecureStore.getItemAsync(VISITS_STORAGE_KEY).catch(() => null),
+      SecureStore.getItemAsync(VISIT_SCHEDULE_STORAGE_KEY).catch(() => null),
+    ]);
+    if (isMounted && !isMounted()) return;
+    if (rawVisits) {
+      try {
+        const parsed = JSON.parse(rawVisits) as unknown;
+        if (Array.isArray(parsed)) {
+          setVisitRequests((prev) => {
+            const existingIds = new Set(
+              prev.map((p, i) => p.requestId || `${p.id}-${i}`)
+            );
+            const fromDisk = (parsed as VisitRequestItem[]).filter(
+              (v, i) =>
+                v &&
+                typeof v.id === "string" &&
+                !existingIds.has(v.requestId || `${v.id}-${i}`)
+            );
+            return [...fromDisk, ...prev];
+          });
+        }
+      } catch {
+        // Ignorar JSON corrupto
+      }
+    }
+    if (rawSchedule) {
+      try {
+        const parsed = JSON.parse(rawSchedule) as Partial<LandlordVisitSchedule>;
+        if (Array.isArray(parsed?.days) && Array.isArray(parsed?.slots)) {
+          const parsedDays = parsed.days as WeekdayCode[];
+          const parsedSlots = parsed.slots as string[];
+          const slotsByDay =
+            parsed.slotsByDay && typeof parsed.slotsByDay === "object"
+              ? parsed.slotsByDay
+              : buildSlotsByDayFromLegacy(parsedDays, parsedSlots);
+          setLandlordVisitScheduleState({
+            days: parsedDays,
+            slots: parsedSlots,
+            slotsByDay,
+          });
+        }
+      } catch {
+        // Ignorar JSON corrupto
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    void SecureStore.deleteItemAsync("unihome_rented_units_v1").catch(() => {});
+    void Promise.resolve().then(() => hydrateLocalVisits(() => mounted));
+    return () => {
+      mounted = false;
+    };
+  }, [hydrateLocalVisits]);
+
+  const setLandlordVisitSchedule: React.Dispatch<
+    React.SetStateAction<LandlordVisitSchedule>
+  > = useCallback((updater) => {
+    setLandlordVisitScheduleState((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      void SecureStore.setItemAsync(
+        VISIT_SCHEDULE_STORAGE_KEY,
+        JSON.stringify(next)
+      ).catch(() => {});
+      return next;
+    });
+  }, []);
   const [userReports, setUserReports] = useState<UserReportItem[]>([]);
   const [prefs, setPrefs] = useState<NotificationPrefs>({
     renta: true,
@@ -490,10 +722,27 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           authApi.explorarListaConMeta(queryPayload),
           authApi.explorarMapa(queryPayload).catch(() => [] as UnidadMapaResponse[]),
         ]);
-        if (Array.isArray(items) && items.length > 0) {
-          setServerListings(items.map((item, idx) => mapTarjetaResponseToListing(item, idx)));
-          setMapPins(Array.isArray(pins) ? pins : []);
-          setTotalExplorationCount(pagination.totalCount ?? items.length);
+        const availableItems = Array.isArray(items)
+          ? items.filter((item) => {
+              const occ = (item as { estadoOcupacion?: string }).estadoOcupacion;
+              return occ !== "Ocupado" && occ !== "Mantenimiento";
+            })
+          : [];
+        if (availableItems.length > 0) {
+          const availableIds = new Set(availableItems.map((i) => i.id));
+          setServerListings(
+            availableItems.map((item, idx) => mapTarjetaResponseToListing(item, idx))
+          );
+          setMapPins(
+            Array.isArray(pins)
+              ? pins.filter((p) => !items.some((i) => i.id === p.id) || availableIds.has(p.id))
+              : []
+          );
+          setTotalExplorationCount(
+            availableItems.length === items.length
+              ? (pagination.totalCount ?? availableItems.length)
+              : availableItems.length
+          );
           setExplorationFromServer(true);
           return;
         }
@@ -657,9 +906,82 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [isAuthenticated]
   );
 
-  const addVisitRequest = useCallback((visit: VisitRequestItem) => {
-    setVisitRequests((prev) => [...prev, visit]);
-  }, []);
+  const isVisitSlotOccupied = useCallback(
+    (unitId: string, dayLabelOrIso: string, time: string): boolean => {
+      return visitRequests.some((v) => {
+        const activeStatus = (v.status ?? "Pendiente") === "Pendiente" || v.status === "Confirmada";
+        if (!activeStatus) return false;
+        const sameDay = v.fechaIso
+          ? v.fechaIso === dayLabelOrIso || v.day === dayLabelOrIso
+          : v.day === dayLabelOrIso;
+        return v.id === unitId && sameDay && v.time === time;
+      });
+    },
+    [visitRequests]
+  );
+
+  const addVisitRequest = useCallback(
+    (visit: VisitRequestItem): { ok: boolean; error?: string } => {
+      const targetDay = visit.fechaIso || visit.day;
+      const collision = visitRequests.some((v) => {
+        const activeStatus = (v.status ?? "Pendiente") === "Pendiente" || v.status === "Confirmada";
+        if (!activeStatus) return false;
+        const sameDay = v.fechaIso
+          ? v.fechaIso === targetDay || v.day === visit.day
+          : v.day === visit.day;
+        return v.id === visit.id && sameDay && v.time === visit.time;
+      });
+      if (collision) {
+        return {
+          ok: false,
+          error:
+            "Ese horario ya está ocupado por otra visita pendiente o confirmada. Elige otro horario disponible.",
+        };
+      }
+      const requestId =
+        visit.requestId || `visit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setVisitRequests((prev) => {
+        const next = [
+          ...prev,
+          {
+            ...visit,
+            requestId,
+            status: visit.status ?? "Pendiente",
+          },
+        ];
+        void SecureStore.setItemAsync(VISITS_STORAGE_KEY, JSON.stringify(next)).catch(
+          () => {}
+        );
+        return next;
+      });
+      return { ok: true };
+    },
+    [visitRequests]
+  );
+
+  const updateVisitRequestStatus = useCallback(
+    (requestId: string, nextStatus: VisitRequestStatus, cancelReason?: string) => {
+      const cleanReason = cancelReason?.trim();
+      setVisitRequests((prev) => {
+        const next = prev.map((v, idx) => {
+          const currentKey = v.requestId || `${v.id}-${idx}`;
+          if (currentKey === requestId || v.requestId === requestId) {
+            return {
+              ...v,
+              status: nextStatus,
+              ...(cleanReason ? { cancelReason: cleanReason } : {}),
+            };
+          }
+          return v;
+        });
+        void SecureStore.setItemAsync(VISITS_STORAGE_KEY, JSON.stringify(next)).catch(
+          () => {}
+        );
+        return next;
+      });
+    },
+    []
+  );
 
   const addUserReport = useCallback((report: UserReportItem) => {
     setUserReports((prev) => [...prev, report]);
@@ -745,16 +1067,24 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       refreshProfile();
       refreshFavorites();
       refreshMyMapPin();
+      void Promise.resolve().then(() => hydrateLocalVisits());
     } else {
       setProfile(null);
       setProfileFromServer(false);
+      setPhone("");
       setMyMapPin(null);
       setFavoriteIds([]);
       setTogglingFavoriteIds([]);
       setTotalFavoritesCount(0);
       setPublishedListings([]);
+      setVisitRequests([]);
+      setUserReports([]);
+      setTermsAccepted(false);
+      setDraftProperty(initialDraftProperty);
+      setDraftUnit(initialDraftUnit);
     }
   }, [
+    hydrateLocalVisits,
     isAuthenticated,
     refreshProfile,
     refreshFavorites,
@@ -803,6 +1133,10 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         refreshFavorites,
         visitRequests,
         addVisitRequest,
+        updateVisitRequestStatus,
+        isVisitSlotOccupied,
+        landlordVisitSchedule,
+        setLandlordVisitSchedule,
         userReports,
         addUserReport,
         prefs,
@@ -821,6 +1155,10 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     </AppDataContext.Provider>
   );
 };
+
+export function useOptionalAppData(): AppDataContextValue | undefined {
+  return useContext(AppDataContext);
+}
 
 export function useAppData(): AppDataContextValue {
   const ctx = useContext(AppDataContext);
