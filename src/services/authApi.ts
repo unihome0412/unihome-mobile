@@ -360,6 +360,42 @@ export interface CrearPropiedadInput {
   numeroUnidad?: string | null;
 }
 
+export interface BusquedaIaInput {
+  consulta: string;
+  universidadId?: string | null;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface FiltrosIaAplicadosResponse {
+  universidadId: string;
+  universidadNombre: string;
+  distanciaMaxKm: number | null;
+  precioMaxMxn: number | null;
+  soloIndividual: boolean | null;
+  paraQuien: ParaQuienUnidad | null;
+}
+
+export interface BusquedaIaResponse {
+  resumen: string;
+  filtrosAplicados: FiltrosIaAplicadosResponse;
+  resultados: UnidadTarjetaResponse[];
+  total: number;
+}
+
+export interface RedaccionEspacioInput {
+  tipoPropiedad: TipoPropiedad;
+  colonia?: string | null;
+  universidadId?: string | null;
+  notasZona?: string | null;
+  notasReglas?: string | null;
+}
+
+export interface RedaccionEspacioResponse {
+  informacionZona: string;
+  reglasConvivencia: string;
+}
+
 export interface PropiedadResponse {
   id: string;
   nombre: string;
@@ -1403,6 +1439,43 @@ export const authApi = {
       }
     );
     return { items: data, pagination };
+  },
+
+  /**
+   * EP-M04-IA: POST /api/v1/exploracion/busqueda-ia
+   * Búsqueda en lenguaje natural procesada 100% en servidor (sin claves API en el cliente).
+   */
+  async buscarConIa(input: BusquedaIaInput): Promise<BusquedaIaResponse> {
+    return request<BusquedaIaResponse>("/api/v1/exploracion/busqueda-ia", {
+      method: "POST",
+      body: {
+        consulta: input.consulta,
+        universidadId: input.universidadId ?? null,
+        page: input.page ?? 1,
+        pageSize: input.pageSize ?? 10,
+      },
+      requiresAuth: Boolean(sessionStorage.getAccessToken()),
+    });
+  },
+
+  /**
+   * EP-M05-IA: POST /api/v1/asistente/redaccion-espacio
+   * Genera borradores de zona y reglas de convivencia en servidor (sin claves API en el cliente).
+   */
+  async redactarEspacioConIa(
+    input: RedaccionEspacioInput
+  ): Promise<RedaccionEspacioResponse> {
+    return request<RedaccionEspacioResponse>("/api/v1/asistente/redaccion-espacio", {
+      method: "POST",
+      body: {
+        tipoPropiedad: input.tipoPropiedad,
+        colonia: input.colonia ?? null,
+        universidadId: input.universidadId ?? null,
+        notasZona: input.notasZona ?? null,
+        notasReglas: input.notasReglas ?? null,
+      },
+      requiresAuth: true,
+    });
   },
 
   /**
