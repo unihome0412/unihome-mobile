@@ -36,6 +36,8 @@ bundletool.jar
 *.mobileprovision
 keystore.properties
 *.bundle
+google-services.json
+GoogleService-Info.plist
 
 # Testing, coverage and reports
 coverage/

@@ -13,6 +13,7 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Button, Field, Icon, inputStyle, Note, PageHeader } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/authApi";
+import { sessionStorage } from "../services/sessionStorage";
 import { colors, fonts } from "../theme/tokens";
 import { RootStackParamList } from "../../App";
 
@@ -108,10 +109,9 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
   };
 
   const handleForgotPassword = () => {
-    // SES-15: Mientras los endpoints EP-M01-06/07 no existan en el backend, informar sin simular envío.
-    setInfoNotice(
-      "La recuperación de contraseña por correo aún no está habilitada en el servidor en esta entrega."
-    );
+    navigation.navigate("ForgotPassword", {
+      initialEmail: email.trim() || undefined,
+    });
   };
 
   return (
@@ -127,10 +127,33 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
         <PageHeader
           title="Qué bueno verte"
           subtitle="Inicia sesión y continúa tu nueva etapa."
-          onBack={() => navigation.navigate("Welcome")}
+          onBack={() => {
+            if (typeof navigation.canGoBack === "function" && navigation.canGoBack()) {
+              navigation.goBack();
+            } else {
+              navigation.navigate("Welcome");
+            }
+          }}
         />
 
         <View style={styles.body}>
+          {(() => {
+            const activeIntent =
+              route.params?.guestIntent ??
+              sessionStorage.getPendingGuestIntent()?.action ??
+              null;
+            if (!activeIntent) return null;
+            return (
+              <View style={styles.noticeWrap}>
+                <Note tone="gold">
+                  {activeIntent === "detail"
+                    ? "Inicia sesión o crea tu cuenta para ver los detalles del alojamiento. Te llevaremos directo a él."
+                    : "Inicia sesión para continuar. Retomaremos tu acción después del acceso."}
+                </Note>
+              </View>
+            );
+          })()}
+
           {infoNotice ? (
             <View style={styles.noticeWrap}>
               <Note tone="mint" title="Aviso">
@@ -197,10 +220,10 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
                 placeholderTextColor="#94a3b8"
                 secureTextEntry={!showPwd}
                 autoCapitalize="none"
-                maxLength={30}
+                maxLength={128}
                 value={pwd}
                 onChangeText={(v) => {
-                  setPwd(v.slice(0, 30));
+                  setPwd(v.slice(0, 128));
                   setPwdError(null);
                   setGeneralError(null);
                 }}
@@ -208,6 +231,7 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
               <TouchableOpacity
                 onPress={() => setShowPwd((prev) => !prev)}
                 style={styles.eyeButton}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 accessibilityLabel={showPwd ? "Ocultar contraseña" : "Ver contraseña"}
               >
                 <Icon name={showPwd ? "eyeOff" : "eye"} size={18} color={colors.slate} />
@@ -216,7 +240,12 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
           </Field>
 
           <View style={styles.forgotRow}>
-            <TouchableOpacity onPress={handleForgotPassword} activeOpacity={0.75}>
+            <TouchableOpacity
+              onPress={handleForgotPassword}
+              activeOpacity={0.75}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              style={styles.forgotLinkTouch}
+            >
               <Text style={styles.forgotLink}>¿Olvidaste tu contraseña?</Text>
             </TouchableOpacity>
           </View>
@@ -234,11 +263,24 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
             <TouchableOpacity
               onPress={() => navigation.navigate("Register")}
               activeOpacity={0.75}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               style={styles.registerPromptLinkWrap}
             >
               <Text style={styles.registerPromptLink}>Crear cuenta</Text>
             </TouchableOpacity>
           </View>
+
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => {
+              sessionStorage.setPendingGuestIntent(null);
+              navigation.navigate("GuestExplore");
+            }}
+            activeOpacity={0.75}
+            style={styles.keepExploringBtn}
+          >
+            <Text style={styles.keepExploringText}>Seguir explorando sin cuenta</Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -269,21 +311,26 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   passwordInput: {
-    paddingRight: 44,
+    paddingRight: 48,
   },
   eyeButton: {
     position: "absolute",
-    right: 10,
-    width: 34,
-    height: 34,
-    borderRadius: 8,
+    right: 4,
+    minWidth: 44,
+    minHeight: 44,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
   forgotRow: {
     alignItems: "flex-end",
-    marginTop: -4,
-    marginBottom: 16,
+    marginTop: -6,
+    marginBottom: 12,
+  },
+  forgotLinkTouch: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 4,
   },
   forgotLink: {
     color: colors.coralDark,
@@ -302,12 +349,25 @@ const styles = StyleSheet.create({
     color: colors.slate,
   },
   registerPromptLinkWrap: {
-    marginTop: 6,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
   },
   registerPromptLink: {
     color: colors.coralDark,
     fontWeight: "800",
     fontSize: 14,
     fontFamily: fonts.sans,
+  },
+  keepExploringBtn: {
+    marginTop: 14,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  keepExploringText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: colors.slate,
   },
 });

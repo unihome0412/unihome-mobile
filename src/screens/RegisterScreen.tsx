@@ -473,6 +473,14 @@ export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
         />
 
         <View style={styles.body}>
+          {sessionStorage.getPendingGuestIntent() ? (
+            <View style={styles.noticeWrap}>
+              <Note tone="gold">
+                Al crear, confirmar tu correo e iniciar sesión te llevaremos directo al alojamiento que estabas viendo.
+              </Note>
+            </View>
+          ) : null}
+
           {generalError ? (
             <View style={styles.noticeWrap}>
               <Note tone="danger" title="Revisa los datos ingresados">
