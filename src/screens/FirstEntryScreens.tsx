@@ -264,6 +264,13 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     }
   }, [isGuest, refreshExploration, refreshMyMapPin, selectedUniversity?.id]);
 
+  // Estado del Buscador Inteligente con IA (POST /api/v1/exploracion/busqueda-ia)
+  const [aiQuery, setAiQuery] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResults, setAiResults] = useState<ListingItem[] | null>(null);
+
   // Estado de Bandeja de Chat Real (GET /api/v1/conversaciones)
   const [conversations, setConversations] = useState<ConversacionResumenResponse[]>([]);
   const [loadingConversations, setLoadingConversations] = useState(false);
@@ -737,7 +744,57 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setOccupancyFilter("Todas");
     setGenderFilter("Todos");
     setSortBy("Recomendados");
+    setAiQuery("");
+    setAiSummary(null);
+    setAiError(null);
+    setAiResults(null);
     applyServerFilters(0, 0, "Todas", "Todos");
+  };
+
+  const handleAiSearch = async () => {
+    const trimmed = aiQuery.trim();
+    if (trimmed.length < 3) {
+      setAiError("Escribe al menos 3 caracteres describiendo qué alojamiento buscas.");
+      return;
+    }
+
+    Keyboard.dismiss();
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const defaultUniId =
+        selectedUniversity && UUID_REGEX.test(selectedUniversity.id)
+          ? selectedUniversity.id
+          : undefined;
+      const res = await authApi.buscarConIa({
+        consulta: trimmed,
+        universidadId: defaultUniId ?? null,
+        page: 1,
+        pageSize: 10,
+      });
+      const mapped = (Array.isArray(res.resultados) ? res.resultados : []).map((dto, idx) =>
+        mapTarjetaResponseToListing(dto, idx)
+      );
+      setAiSummary(res.resumen);
+      setAiResults(mapped);
+      setViewMode("lista");
+      setFiltersOpen(false);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setAiError(err.detail || err.message);
+      } else {
+        setAiError("No pudimos completar la búsqueda con IA. Intenta de nuevo.");
+      }
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const clearAiSearch = () => {
+    setAiQuery("");
+    setAiSummary(null);
+    setAiError(null);
+    setAiResults(null);
   };
 
   const activeFilterCount =
@@ -1605,6 +1662,59 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             {renderUniversitySearchDropdown()}
           </View>
 
+          {/* Buscador inteligente en lenguaje natural (IA en servidor) */}
+          <View style={styles.aiSearchCard}>
+            <View style={styles.aiSearchHeader}>
+              <Icon name="search" size={14} color={colors.mintDark} />
+              <Text style={styles.aiSearchLabel}>Buscar alojamiento con IA</Text>
+            </View>
+            <View style={styles.aiSearchRow}>
+              <TextInput
+                style={styles.aiSearchInput}
+                placeholder="Ej. Cuarto individual cerca, máx $4,000, solo mujeres"
+                placeholderTextColor="#94a3b8"
+                maxLength={300}
+                value={aiQuery}
+                returnKeyType="search"
+                onSubmitEditing={() => void handleAiSearch()}
+                onChangeText={(text) => {
+                  setAiQuery(text.slice(0, 300));
+                  if (aiError) setAiError(null);
+                }}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Buscar con IA"
+                disabled={aiLoading}
+                onPress={() => void handleAiSearch()}
+                style={[styles.aiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
+              >
+                {aiLoading ? (
+                  <ActivityIndicator size="small" color={colors.white} />
+                ) : (
+                  <Text style={styles.aiSearchBtnText}>Buscar</Text>
+                )}
+              </Pressable>
+            </View>
+            {aiError ? (
+              <Text style={styles.aiSearchError}>{aiError}</Text>
+            ) : null}
+            {aiSummary ? (
+              <View style={styles.aiSummaryWrap}>
+                <Note tone="mint" title="Resultado del asistente IA">
+                  {aiSummary}
+                </Note>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={clearAiSearch}
+                  style={styles.aiClearLink}
+                >
+                  <Text style={styles.aiClearLinkText}>Limpiar búsqueda IA</Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+
           {/* Barra superior Mapa / Lista + Filtros */}
           <View style={styles.exploreControls}>
             <View style={styles.segmented}>
@@ -1650,7 +1760,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     viewMode === "lista" ? styles.segmentTextActive : null,
                   ]}
                 >
-                  Lista ({filteredListings.length})
+                  Lista ({(aiResults ?? filteredListings).length})
                 </Text>
               </Pressable>
             </View>
@@ -2010,7 +2120,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             </View>
           ) : (
             <View>
-              {filteredListings.map((item) => (
+              {(aiResults ?? filteredListings).map((item) => (
                 <ListingCard
                   key={item.id}
                   item={item}
@@ -4876,5 +4986,71 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: colors.ink,
+  },
+  aiSearchCard: {
+    marginTop: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.mint,
+    backgroundColor: colors.mintSoft,
+    padding: 12,
+    gap: 8,
+  },
+  aiSearchHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  aiSearchLabel: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: colors.mintDark,
+  },
+  aiSearchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  aiSearchInput: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: colors.ink,
+  },
+  aiSearchBtn: {
+    minHeight: 42,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: colors.mintDark,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  aiSearchBtnText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: colors.white,
+  },
+  aiSearchError: {
+    fontSize: 12,
+    color: colors.coralDeep,
+    fontWeight: "600",
+  },
+  aiSummaryWrap: {
+    gap: 6,
+  },
+  aiClearLink: {
+    alignSelf: "flex-end",
+    paddingVertical: 2,
+  },
+  aiClearLinkText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.mintDark,
   },
 });
