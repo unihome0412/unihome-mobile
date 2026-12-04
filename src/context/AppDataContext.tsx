@@ -301,6 +301,7 @@ interface AppDataContextValue {
   isVisitSlotOccupied: (unitId: string, dayLabelOrIso: string, time: string) => boolean;
   landlordVisitSchedule: LandlordVisitSchedule;
   setLandlordVisitSchedule: React.Dispatch<React.SetStateAction<LandlordVisitSchedule>>;
+  refreshVisits?: () => Promise<void>;
 
   userReports: UserReportItem[];
   addUserReport: (report: UserReportItem) => void;
@@ -456,16 +457,31 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const setLandlordVisitSchedule: React.Dispatch<
     React.SetStateAction<LandlordVisitSchedule>
-  > = useCallback((updater) => {
-    setLandlordVisitScheduleState((prev) => {
-      const next = typeof updater === "function" ? updater(prev) : updater;
-      void SecureStore.setItemAsync(
-        VISIT_SCHEDULE_STORAGE_KEY,
-        JSON.stringify(next)
-      ).catch(() => {});
-      return next;
-    });
-  }, []);
+  > = useCallback(
+    (updater) => {
+      setLandlordVisitScheduleState((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        void SecureStore.setItemAsync(
+          VISIT_SCHEDULE_STORAGE_KEY,
+          JSON.stringify(next)
+        ).catch(() => {});
+        if (
+          (status === "ConSesion" || status === "Renovando") &&
+          typeof authApi.guardarMisHorariosVisita === "function"
+        ) {
+          void authApi
+            .guardarMisHorariosVisita({
+              days: next.days,
+              slots: next.slots,
+              slotsByDay: next.slotsByDay,
+            })
+            .catch(() => {});
+        }
+        return next;
+      });
+    },
+    [status]
+  );
   const [userReports, setUserReports] = useState<UserReportItem[]>([]);
   const [prefs, setPrefs] = useState<NotificationPrefs>({
     renta: true,
@@ -948,14 +964,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             "Ese horario ya está ocupado por otra visita pendiente o confirmada. Elige otro horario disponible.",
         };
       }
-      const requestId =
+      const tempRequestId =
         visit.requestId || `visit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       setVisitRequests((prev) => {
         const next = [
           ...prev,
           {
             ...visit,
-            requestId,
+            requestId: tempRequestId,
             status: visit.status ?? "Pendiente",
           },
         ];
@@ -964,9 +980,54 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
         return next;
       });
+
+      if (
+        isAuthenticated &&
+        UUID_REGEX.test(visit.id) &&
+        visit.fechaIso &&
+        typeof authApi.solicitarVisitaUnidad === "function"
+      ) {
+        void authApi
+          .solicitarVisitaUnidad(visit.id, {
+            fechaIso: visit.fechaIso,
+            time: visit.time,
+            note: visit.note ?? null,
+          })
+          .then((serverItem) => {
+            if (!serverItem?.requestId) return;
+            setVisitRequests((prev) => {
+              const next = prev.map((v) =>
+                v.requestId === tempRequestId
+                  ? {
+                      ...v,
+                      requestId: serverItem.requestId,
+                      day: serverItem.day || v.day,
+                      fechaIso: serverItem.fechaIso || v.fechaIso,
+                      time: serverItem.time || v.time,
+                      status: serverItem.status ?? v.status,
+                      requesterEmail: serverItem.requesterEmail ?? v.requesterEmail,
+                    }
+                  : v
+              );
+              void SecureStore.setItemAsync(VISITS_STORAGE_KEY, JSON.stringify(next)).catch(
+                () => {}
+              );
+              return next;
+            });
+          })
+          .catch(() => {
+            setVisitRequests((prev) => {
+              const next = prev.filter((v) => v.requestId !== tempRequestId);
+              void SecureStore.setItemAsync(VISITS_STORAGE_KEY, JSON.stringify(next)).catch(
+                () => {}
+              );
+              return next;
+            });
+          });
+      }
       return { ok: true };
     },
-    [visitRequests]
+    [isAuthenticated, visitRequests]
   );
 
   const updateVisitRequestStatus = useCallback(
@@ -989,9 +1050,85 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
         return next;
       });
+      if (
+        isAuthenticated &&
+        UUID_REGEX.test(requestId) &&
+        typeof authApi.cambiarEstadoVisita === "function"
+      ) {
+        void authApi
+          .cambiarEstadoVisita(requestId, {
+            status: nextStatus,
+            cancelReason: cleanReason ?? null,
+          })
+          .catch(() => {});
+      }
     },
-    []
+    [isAuthenticated]
   );
+
+  const refreshVisits = useCallback(async () => {
+    if (!isAuthenticated) return;
+    try {
+      const [scheduleRes, studentRes, landlordRes] = await Promise.all([
+        typeof authApi.obtenerMisHorariosVisita === "function"
+          ? authApi.obtenerMisHorariosVisita().catch(() => null)
+          : Promise.resolve(null),
+        typeof authApi.listarVisitas === "function"
+          ? authApi.listarVisitas("estudiante").catch(() => null)
+          : Promise.resolve(null),
+        typeof authApi.listarVisitas === "function"
+          ? authApi.listarVisitas("arrendador").catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (scheduleRes && Array.isArray(scheduleRes.days) && Array.isArray(scheduleRes.slots)) {
+        const days = scheduleRes.days as WeekdayCode[];
+        const slots = scheduleRes.slots;
+        const slotsByDay =
+          scheduleRes.slotsByDay && typeof scheduleRes.slotsByDay === "object"
+            ? (scheduleRes.slotsByDay as Partial<Record<WeekdayCode, string[]>>)
+            : buildSlotsByDayFromLegacy(days, slots);
+        const nextSchedule: LandlordVisitSchedule = { days, slots, slotsByDay };
+        setLandlordVisitScheduleState(nextSchedule);
+        void SecureStore.setItemAsync(
+          VISIT_SCHEDULE_STORAGE_KEY,
+          JSON.stringify(nextSchedule)
+        ).catch(() => {});
+      }
+
+      const mergedMap = new Map<string, VisitRequestItem>();
+      const serverItems = [
+        ...(Array.isArray(studentRes?.items) ? studentRes.items : []),
+        ...(Array.isArray(landlordRes?.items) ? landlordRes.items : []),
+      ];
+      if (studentRes !== null || landlordRes !== null) {
+        for (const item of serverItems) {
+          if (!item?.requestId) continue;
+          mergedMap.set(item.requestId, {
+            requestId: item.requestId,
+            id: item.id,
+            unitName: item.unitName,
+            landlord: item.landlord,
+            requesterName: item.requesterName,
+            requesterEmail: item.requesterEmail ?? undefined,
+            day: item.day,
+            fechaIso: item.fechaIso,
+            time: item.time,
+            note: item.note ?? undefined,
+            cancelReason: item.cancelReason ?? undefined,
+            status: item.status,
+          });
+        }
+        const nextVisits = Array.from(mergedMap.values());
+        setVisitRequests(nextVisits);
+        void SecureStore.setItemAsync(VISITS_STORAGE_KEY, JSON.stringify(nextVisits)).catch(
+          () => {}
+        );
+      }
+    } catch {
+      // Mantiene estado local si falla la red
+    }
+  }, [isAuthenticated]);
 
   const addUserReport = useCallback((report: UserReportItem) => {
     setUserReports((prev) => [...prev, report]);
@@ -1077,7 +1214,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       refreshProfile();
       refreshFavorites();
       refreshMyMapPin();
-      void Promise.resolve().then(() => hydrateLocalVisits());
+      void Promise.resolve()
+        .then(() => hydrateLocalVisits())
+        .then(() => refreshVisits());
     } else {
       setProfile(null);
       setProfileFromServer(false);
@@ -1099,6 +1238,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     refreshProfile,
     refreshFavorites,
     refreshMyMapPin,
+    refreshVisits,
   ]);
 
   const combinedListings = [
@@ -1148,6 +1288,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isVisitSlotOccupied,
         landlordVisitSchedule,
         setLandlordVisitSchedule,
+        refreshVisits,
         userReports,
         addUserReport,
         prefs,

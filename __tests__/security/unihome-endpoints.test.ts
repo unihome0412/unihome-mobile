@@ -1663,4 +1663,128 @@ describe("Contratos de 20 nuevos endpoints desplegados (Chat, Notifications, MyP
     expect(fetchMock.mock.calls[7][0]).toBe(`${API_BASE_URL}/api/v1/perfil/mi-universidad`);
     expect(JSON.parse(fetchMock.mock.calls[7][1].body)).toEqual({ universidadId: "uni-1" });
   });
+
+  test("EP-M15: Visitas v1.11.0 consume exactamente los 6 endpoints con contratos reales", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(
+          {
+            days: ["Lun", "Mar"],
+            slots: ["10:00", "16:00"],
+            slotsByDay: { Lun: ["10:00"], Mar: ["16:00"] },
+          },
+          200
+        )
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(
+          {
+            days: ["Lun"],
+            slots: ["11:00"],
+            slotsByDay: { Lun: ["11:00"] },
+          },
+          200
+        )
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(
+          {
+            unitId: "unit-1",
+            timeZone: "America/Mexico_City",
+            days: [{ fechaIso: "2026-12-10", day: "Jue", slots: ["10:00"] }],
+          },
+          200
+        )
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(
+          {
+            requestId: "vis-1",
+            id: "unit-1",
+            unitName: "Cuarto UTTT",
+            landlord: "Valeria",
+            requesterName: "Carlos",
+            day: "Jue 10 dic",
+            fechaIso: "2026-12-10",
+            time: "10:00",
+            status: "Pendiente",
+          },
+          201
+        )
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(
+          {
+            items: [],
+            nextCursor: null,
+          },
+          200
+        )
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(
+          {
+            requestId: "vis-1",
+            id: "unit-1",
+            unitName: "Cuarto UTTT",
+            landlord: "Valeria",
+            requesterName: "Carlos",
+            day: "Jue 10 dic",
+            fechaIso: "2026-12-10",
+            time: "10:00",
+            status: "Confirmada",
+          },
+          200
+        )
+      );
+
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const mySched = await authApi.obtenerMisHorariosVisita();
+    expect(mySched.days).toEqual(["Lun", "Mar"]);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API_BASE_URL}/api/v1/mis-horarios-visita`);
+    expect(fetchMock.mock.calls[0][1].method).toBe("GET");
+
+    const savedSched = await authApi.guardarMisHorariosVisita({
+      days: ["Lun"],
+      slots: ["11:00"],
+      slotsByDay: { Lun: ["11:00"] },
+    });
+    expect(savedSched.slotsByDay.Lun).toEqual(["11:00"]);
+    expect(fetchMock.mock.calls[1][0]).toBe(`${API_BASE_URL}/api/v1/mis-horarios-visita`);
+    expect(fetchMock.mock.calls[1][1].method).toBe("PUT");
+
+    const avail = await authApi.obtenerHorariosVisitaUnidad("unit-1");
+    expect(avail.days[0].slots).toEqual(["10:00"]);
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      `${API_BASE_URL}/api/v1/unidades/unit-1/horarios-visita`
+    );
+
+    const createdVisit = await authApi.solicitarVisitaUnidad("unit-1", {
+      fechaIso: "2026-12-10",
+      time: "10:00",
+      note: "Iré puntual",
+    });
+    expect(createdVisit.requestId).toBe("vis-1");
+    expect(fetchMock.mock.calls[3][0]).toBe(
+      `${API_BASE_URL}/api/v1/unidades/unit-1/visitas`
+    );
+    expect(fetchMock.mock.calls[3][1].method).toBe("POST");
+
+    const listVisits = await authApi.listarVisitas("estudiante", null, 20);
+    expect(listVisits.items).toEqual([]);
+    expect(fetchMock.mock.calls[4][0]).toBe(
+      `${API_BASE_URL}/api/v1/visitas?rol=estudiante&limite=20`
+    );
+
+    const updatedVisit = await authApi.cambiarEstadoVisita("vis-1", {
+      status: "Confirmada",
+    });
+    expect(updatedVisit.status).toBe("Confirmada");
+    expect(fetchMock.mock.calls[5][0]).toBe(
+      `${API_BASE_URL}/api/v1/visitas/vis-1/estado`
+    );
+    expect(fetchMock.mock.calls[5][1].method).toBe("PATCH");
+  });
 });

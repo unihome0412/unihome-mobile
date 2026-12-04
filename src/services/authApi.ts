@@ -1020,7 +1020,7 @@ export function registerSessionExpiredHandler(handler: (() => void) | null): voi
 async function executeAuthorizedFetch(
   path: string,
   options: {
-    method: "GET" | "POST" | "PUT" | "DELETE";
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     body?: unknown;
     requiresAuth?: boolean;
     accept?: string;
@@ -1056,7 +1056,8 @@ async function executeAuthorizedFetch(
   const shouldTimeout =
     typeof AbortController === "function" && process.env.NODE_ENV !== "test";
   const controller = shouldTimeout ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 30_000) : null;
+  const timeoutMs = isFormData ? 90_000 : 30_000;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   let response: Response;
   try {
@@ -1071,10 +1072,15 @@ async function executeAuthorizedFetch(
             : JSON.stringify(options.body)
           : undefined,
     });
-  } catch {
+  } catch (err) {
+    const isAbort =
+      err instanceof Error &&
+      (err.name === "AbortError" || /abort/i.test(err.message));
     throw new ApiClientError({
       status: 0,
-      message: "Sin conexión con el servidor. Verifica tu internet e inténtalo de nuevo.",
+      message: isAbort
+        ? "La solicitud tardó demasiado. Verifica tu conexión o intenta con menos archivos."
+        : "Sin conexión con el servidor. Verifica tu internet e inténtalo de nuevo.",
     });
   } finally {
     if (timeoutId !== null) {
@@ -1102,7 +1108,7 @@ async function executeAuthorizedFetch(
 async function requestWithHeaders<T>(
   path: string,
   options: {
-    method: "GET" | "POST" | "PUT" | "DELETE";
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     body?: unknown;
     requiresAuth?: boolean;
     isRetry?: boolean;
@@ -1152,7 +1158,7 @@ function normalizeVerificationDocumentPath(tokenOrUrl: string): string {
 async function request<T>(
   path: string,
   options: {
-    method: "GET" | "POST" | "PUT" | "DELETE";
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     body?: unknown;
     requiresAuth?: boolean;
     isRetry?: boolean;
@@ -1165,6 +1171,52 @@ async function request<T>(
 /**
  * Cliente unificado de UniHome para Autenticación, Perfil, Universidades, Exploración, Publicación y Favoritos.
  */
+export type VisitaEstadoApi = "Pendiente" | "Confirmada" | "Rechazada" | "Cancelada";
+
+export interface VisitaHorarioResponse {
+  days: string[];
+  slots: string[];
+  slotsByDay: Record<string, string[]>;
+}
+
+export interface VisitaHorarioRequest {
+  days: string[];
+  slots: string[];
+  slotsByDay?: Record<string, string[]>;
+}
+
+export interface UnidadDisponibilidadDiaResponse {
+  fechaIso: string;
+  day: string;
+  slots: string[];
+}
+
+export interface UnidadHorariosVisitaResponse {
+  unitId: string;
+  timeZone: string;
+  days: UnidadDisponibilidadDiaResponse[];
+}
+
+export interface VisitaItemResponse {
+  requestId: string;
+  id: string;
+  unitName: string;
+  landlord: string;
+  requesterName: string;
+  requesterEmail?: string | null;
+  day: string;
+  fechaIso: string;
+  time: string;
+  note?: string | null;
+  cancelReason?: string | null;
+  status: VisitaEstadoApi;
+}
+
+export interface VisitaListaResponse {
+  items: VisitaItemResponse[];
+  nextCursor: string | null;
+}
+
 export const authApi = {
   /**
    * EP-M01-01: POST /api/v1/auth/registro
@@ -1332,6 +1384,9 @@ export const authApi = {
       body: payload,
       requiresAuth: true,
     });
+    if (currentEmail) {
+      await sessionStorage.removeRegisteredEmail?.(currentEmail);
+    }
     await sessionStorage.purgeAccountLocalReadState?.(currentEmail);
     await sessionStorage.clearSession();
   },
@@ -2309,5 +2364,103 @@ export const authApi = {
       body: { token },
       requiresAuth: true,
     });
+  },
+
+  /**
+   * EP-M15-01: GET /api/v1/mis-horarios-visita
+   */
+  async obtenerMisHorariosVisita(): Promise<VisitaHorarioResponse> {
+    return request<VisitaHorarioResponse>("/api/v1/mis-horarios-visita", {
+      method: "GET",
+      requiresAuth: true,
+    });
+  },
+
+  /**
+   * EP-M15-02: PUT /api/v1/mis-horarios-visita
+   */
+  async guardarMisHorariosVisita(
+    input: VisitaHorarioRequest
+  ): Promise<VisitaHorarioResponse> {
+    return request<VisitaHorarioResponse>("/api/v1/mis-horarios-visita", {
+      method: "PUT",
+      body: input,
+      requiresAuth: true,
+    });
+  },
+
+  /**
+   * EP-M15-03: GET /api/v1/unidades/{unitId}/horarios-visita
+   */
+  async obtenerHorariosVisitaUnidad(
+    unitId: string
+  ): Promise<UnidadHorariosVisitaResponse> {
+    return request<UnidadHorariosVisitaResponse>(
+      `/api/v1/unidades/${encodeURIComponent(unitId)}/horarios-visita`,
+      {
+        method: "GET",
+        requiresAuth: true,
+      }
+    );
+  },
+
+  /**
+   * EP-M15-04: POST /api/v1/unidades/{unitId}/visitas
+   */
+  async solicitarVisitaUnidad(
+    unitId: string,
+    input: { fechaIso: string; time: string; note?: string | null }
+  ): Promise<VisitaItemResponse> {
+    return request<VisitaItemResponse>(
+      `/api/v1/unidades/${encodeURIComponent(unitId)}/visitas`,
+      {
+        method: "POST",
+        body: {
+          fechaIso: input.fechaIso,
+          time: input.time,
+          note: input.note?.trim() || null,
+        },
+        requiresAuth: true,
+      }
+    );
+  },
+
+  /**
+   * EP-M15-05: GET /api/v1/visitas?rol=estudiante|arrendador
+   */
+  async listarVisitas(
+    rol: "estudiante" | "arrendador",
+    cursor?: string | null,
+    limite = 50
+  ): Promise<VisitaListaResponse> {
+    const query = buildQueryString({
+      rol,
+      cursor: cursor ?? undefined,
+      limite,
+    });
+    return request<VisitaListaResponse>(`/api/v1/visitas${query}`, {
+      method: "GET",
+      requiresAuth: true,
+    });
+  },
+
+  /**
+   * EP-M15-06: PATCH /api/v1/visitas/{requestId}/estado
+   */
+  async cambiarEstadoVisita(
+    requestId: string,
+    input: { status: VisitaEstadoApi; cancelReason?: string | null }
+  ): Promise<VisitaItemResponse> {
+    return request<VisitaItemResponse>(
+      `/api/v1/visitas/${encodeURIComponent(requestId)}/estado`,
+      {
+        method: "PATCH",
+        body: {
+          status: input.status,
+          cancelReason: input.cancelReason?.trim() || null,
+        },
+        requiresAuth: true,
+      }
+    );
   },
 };

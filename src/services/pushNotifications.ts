@@ -334,7 +334,10 @@ export function parsePushNavigationTarget(
     };
   }
 
-  if (/(visita|visit)/.test(rawType)) {
+  if (
+    (typeof rawData.visitaId === "string" && rawData.visitaId.trim()) ||
+    /(visita|visit)/.test(rawType)
+  ) {
     return {
       screen: "FirstEntry",
       params: {

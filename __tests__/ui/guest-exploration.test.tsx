@@ -3,7 +3,10 @@ import renderer, { act } from "react-test-renderer";
 import { WelcomeScreen } from "../../src/screens/WelcomeScreen";
 import { LoginScreen } from "../../src/screens/LoginScreen";
 import { RegisterScreen } from "../../src/screens/RegisterScreen";
-import { FirstEntryScreen } from "../../src/screens/FirstEntryScreens";
+import {
+  FirstEntryScreen,
+  rankPartialAiMatches,
+} from "../../src/screens/FirstEntryScreens";
 import { ListingDetailScreen } from "../../src/screens/ListingDetailScreens";
 import { authApi } from "../../src/services/authApi";
 import { sessionStorage } from "../../src/services/sessionStorage";
@@ -791,5 +794,114 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     act(() => {
       tree.unmount();
     });
+  });
+
+  test("rankPartialAiMatches prioriza opciones disponibles que cumplen la mayoría de criterios ante 0 resultados exactos", () => {
+    const base = mockAppDataValue.listings[0];
+    const sampleListings = [
+      {
+        ...base,
+        id: "u-ocupada",
+        title: "Departamento Mixto Económico",
+        price: 1800,
+        gender: "Mixto" as const,
+        status: "Ocupada" as const,
+      },
+      {
+        ...base,
+        id: "u-solo-mujeres",
+        title: "Habitación Individual",
+        price: 2500,
+        gender: "Solo mujeres" as const,
+        status: "Disponible" as const,
+      },
+      {
+        ...base,
+        id: "u-depto-mixto",
+        title: "Departamento Completo",
+        price: 3200,
+        gender: "Mixto" as const,
+        status: "Disponible" as const,
+      },
+    ];
+
+    const ranked = rankPartialAiMatches(
+      sampleListings,
+      {
+        universidadId: mockAuthValue.selectedUniversity.id,
+        universidadNombre: "UTTT",
+        distanciaMaxKm: null,
+        precioMaxMxn: 2000,
+        soloIndividual: null,
+        paraQuien: "Mixto",
+      },
+      "bueco departamentos de menos de 2000 y mixto"
+    );
+
+    expect(ranked.map((r) => r.id)).toEqual(["u-depto-mixto", "u-solo-mujeres"]);
+  });
+
+  test("rankPartialAiMatches cubre amenidades, mascotas/reglas, rangos, acentos y errores de escritura", () => {
+    const base = mockAppDataValue.listings[0];
+    const catalog = [
+      {
+        ...base,
+        id: "u-no-pets",
+        title: "Cuarto Económico",
+        price: 2200,
+        km: 2.4,
+        gender: "Solo mujeres" as const,
+        rules: "No se aceptan mascotas. Silencio después de las 10pm.",
+        services: [{ name: "Agua", included: false, amount: "$150" }],
+        status: "Disponible" as const,
+      },
+      {
+        ...base,
+        id: "u-pets-wifi",
+        title: "Departamento Amueblado",
+        price: 3400,
+        km: 0.7,
+        gender: "Solo mujeres" as const,
+        furniture: "Amueblado",
+        rules: "Se aceptan mascotas pequeñas. Visitas permitidas hasta las 9pm.",
+        services: [
+          { name: "Internet", included: true, amount: "Incluido" },
+          { name: "CocinaEquipada", included: true, amount: "Incluido" },
+          { name: "Lavadora", included: true, amount: "Incluido" },
+        ],
+        status: "Disponible" as const,
+      },
+      {
+        ...base,
+        id: "u-basic-hombres",
+        title: "Estudio Básico",
+        price: 2900,
+        km: 1.8,
+        gender: "Solo hombres" as const,
+        rules: "Sin visitas",
+        services: [{ name: "Luz", included: false, amount: "$200" }],
+        status: "Disponible" as const,
+      },
+    ];
+
+    // 1. Amenidades + errores de escritura + cercanía
+    const byAmenities = rankPartialAiMatches(
+      catalog,
+      null,
+      "bueco departamnto amuevlado con internett y lavadora cerca"
+    );
+    expect(byAmenities[0].id).toBe("u-pets-wifi");
+
+    // 2. Reglas: mascotas (no debe premiar "No se aceptan mascotas")
+    const byPets = rankPartialAiMatches(
+      catalog,
+      null,
+      "cuarto para chicas donde acepten mascotas y visitas"
+    );
+    expect(byPets[0].id).toBe("u-pets-wifi");
+
+    // 3. Presupuesto económico / barato
+    const byBudget = rankPartialAiMatches(catalog, null, "algo barato para mujeres");
+    expect(byBudget[0].id).toBe("u-no-pets");
   });
 });

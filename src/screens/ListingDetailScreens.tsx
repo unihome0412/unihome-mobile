@@ -28,6 +28,7 @@ import {
   isVisitDateTimePast,
   VISIT_AFTERNOON_SLOTS,
   VISIT_MORNING_SLOTS,
+  type WeekdayCode,
 } from "../utils/visitSchedule";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -44,6 +45,8 @@ import { ApiError, authApi } from "../services/authApi";
 import { isAdminToken, sessionStorage } from "../services/sessionStorage";
 import { colors } from "../theme/tokens";
 import { RootStackParamList } from "../../App";
+
+type UpcomingVisitDate = ReturnType<typeof buildUpcomingVisitDates>[number];
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -772,7 +775,44 @@ export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, 
     profile,
   } = useAppData();
 
-  const upcomingDates = buildUpcomingVisitDates(landlordVisitSchedule, 7);
+  const [serverUnitDates, setServerUnitDates] = useState<UpcomingVisitDate[] | null>(null);
+
+  useEffect(() => {
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(unitId);
+    if (!isUuid || typeof authApi.obtenerHorariosVisitaUnidad !== "function") {
+      return;
+    }
+    let active = true;
+    void authApi
+      .obtenerHorariosVisitaUnidad(unitId)
+      .then((res) => {
+        if (!active || !Array.isArray(res?.days)) return;
+        const MONTHS_SHORT = [
+          "ene", "feb", "mar", "abr", "may", "jun",
+          "jul", "ago", "sep", "oct", "nov", "dic",
+        ];
+        const mapped: UpcomingVisitDate[] = res.days.map((d) => {
+          const [, m, dayNum] = d.fechaIso.split("-");
+          const monthLabel = MONTHS_SHORT[(Number(m) || 1) - 1] ?? "";
+          return {
+            fechaIso: d.fechaIso,
+            weekday: d.day as WeekdayCode,
+            label: `${d.day} ${Number(dayNum)} ${monthLabel}`.trim(),
+            slots: Array.isArray(d.slots)
+              ? d.slots.filter((s) => !isVisitDateTimePast(d.fechaIso, s))
+              : [],
+          };
+        });
+        setServerUnitDates(mapped);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [unitId]);
+
+  const upcomingDates = serverUnitDates ?? buildUpcomingVisitDates(landlordVisitSchedule, 7);
   const availableDates = upcomingDates.filter((d) => d.slots.length > 0);
 
   const [selectedFechaIso, setSelectedFechaIso] = useState(
@@ -802,12 +842,21 @@ export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, 
     );
     return firstFree ?? firstSlots[0] ?? "";
   });
+  const effectiveSlot =
+    activeDaySlots.includes(slot) &&
+    (!activeDateObj || !isVisitSlotOccupied(unitId, activeDateObj.fechaIso, slot))
+      ? slot
+      : activeDaySlots.find(
+          (s) => !activeDateObj || !isVisitSlotOccupied(unitId, activeDateObj.fechaIso, s)
+        ) ??
+        activeDaySlots[0] ??
+        "";
   const [note, setNote] = useState("");
   const [conflictError, setConflictError] = useState<string | null>(null);
 
   const handleSubmit = () => {
-    if (visitsPaused || !activeDateObj || !slot) return;
-    if (isVisitDateTimePast(activeDateObj.fechaIso, slot)) {
+    if (visitsPaused || !activeDateObj || !effectiveSlot) return;
+    if (isVisitDateTimePast(activeDateObj.fechaIso, effectiveSlot)) {
       setConflictError("Ese horario ya pasó. Por favor elige una fecha y hora futuras.");
       return;
     }
@@ -820,7 +869,7 @@ export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, 
       requesterEmail: userEmail?.trim().toLowerCase() || undefined,
       day: activeDateObj.label,
       fechaIso: activeDateObj.fechaIso,
-      time: slot,
+      time: effectiveSlot,
       note: note.trim() || undefined,
       status: "Pendiente",
     });
@@ -846,7 +895,7 @@ export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, 
             const occupied = activeDateObj
               ? isVisitSlotOccupied(unitId, activeDateObj.fechaIso, s)
               : false;
-            const selected = slot === s && !occupied;
+            const selected = effectiveSlot === s && !occupied;
             return (
               <Pressable
                 key={s}
@@ -974,8 +1023,10 @@ export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, 
         <Button
           disabled={
             visitsPaused ||
-            !slot ||
-            (activeDateObj ? isVisitSlotOccupied(unitId, activeDateObj.fechaIso, slot) : false)
+            !effectiveSlot ||
+            (activeDateObj
+              ? isVisitSlotOccupied(unitId, activeDateObj.fechaIso, effectiveSlot)
+              : false)
           }
           onPress={handleSubmit}
           icon={<Icon name="calendar" size={16} color="#ffffff" />}

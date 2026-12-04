@@ -19,6 +19,7 @@ import { mockAppDataValue, mockAuthValue, mockProfile } from "./mock-context";
 import { createMockNavigation, createMockRoute } from "./test-helpers";
 
 let mockCurrentProfile = mockProfile;
+let mockLandlordSchedule: LandlordVisitSchedule = mockAppDataValue.landlordVisitSchedule;
 let mockVisitRequests: VisitRequestItem[] = [
   {
     requestId: "req-1",
@@ -27,8 +28,8 @@ let mockVisitRequests: VisitRequestItem[] = [
     landlord: "Valeria Sánchez",
     requesterName: "Carlos Estudiante",
     requesterEmail: mockAuthValue.userEmail,
-    day: "Jue 4 dic",
-    fechaIso: "2026-12-04",
+    day: "Jue 10 dic",
+    fechaIso: new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10),
     time: "10:00",
     note: "Iré con un familiar",
     status: "Pendiente" as const,
@@ -52,6 +53,7 @@ jest.mock("../../src/context/AppDataContext", () => {
     useAppData: () => ({
       ...mockAppDataValue,
       profile: mockCurrentProfile,
+      landlordVisitSchedule: mockLandlordSchedule,
       visitRequests: mockVisitRequests,
       updateVisitRequestStatus: mockUpdateVisitStatus,
       addVisitRequest: mockAddVisitRequest,
@@ -723,6 +725,74 @@ describe("Rediseño de Mensajes y Visitas (Chats | Visitas y Horarios)", () => {
 
     mockCurrentProfile = prevProfile;
     mockVisitRequests = prevVisits;
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  test("ScheduleVisitScreen refleja horarios actualizados del arrendador por día y ajusta effectiveSlot al cambiar de día", async () => {
+    const prevSchedule = mockLandlordSchedule;
+    mockAddVisitRequest.mockClear();
+    mockLandlordSchedule = {
+      days: ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"],
+      slots: ["09:00", "17:00"],
+      slotsByDay: {
+        Lun: ["09:00"],
+        Mar: ["17:00"],
+        Mié: ["09:00"],
+        Jue: ["17:00"],
+        Vie: ["09:00"],
+        Sáb: ["17:00"],
+        Dom: ["09:00"],
+      },
+    };
+
+    const navigation = createMockNavigation<"ScheduleVisit">();
+    const route = createMockRoute("ScheduleVisit", {
+      unitId: "unit-100",
+      unitName: "Habitación UTTT",
+      landlordName: "Valeria",
+      isReschedule: true,
+    });
+
+    let tree!: renderer.ReactTestRenderer;
+    act(() => {
+      tree = renderer.create(<ScheduleVisitScreen navigation={navigation} route={route} />);
+    });
+
+    const dateButtons = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityRole === "button" &&
+        typeof n.props?.accessibilityState?.selected === "boolean" &&
+        n.findAll((c) => typeof c.props?.children === "string" && /^\w{3} \d+/.test(c.props.children)).length > 0
+    );
+    expect(dateButtons.length).toBeGreaterThan(1);
+
+    // Cambiar al segundo día disponible (tiene distinto horario al primer día)
+    act(() => {
+      dateButtons[1].props.onPress();
+    });
+
+    const submitBtn = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.findAll((c) => c.props?.children === "Enviar solicitud de visita").length > 0
+    );
+    expect(submitBtn.length).toBeGreaterThan(0);
+
+    act(() => {
+      submitBtn[0].props.onPress();
+    });
+
+    expect(mockAddVisitRequest).toHaveBeenCalledTimes(1);
+    expect(mockAddVisitRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        time: expect.stringMatching(/^(09:00|17:00)$/),
+      })
+    );
+
+    mockLandlordSchedule = prevSchedule;
     act(() => {
       tree.unmount();
     });

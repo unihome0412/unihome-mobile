@@ -61,6 +61,7 @@ import {
   ApiError,
   authApi,
   type ConversacionResumenResponse,
+  type FiltrosIaAplicadosResponse,
   type MiExpedienteResponse,
   PRIVACY_NOTICE_VERSION,
 } from "../services/authApi";
@@ -112,6 +113,253 @@ type SortOption = "Recomendados" | "Menor precio" | "Más cerca";
  * - Mensajes ("/mensajes" solicitudes de visita + aviso de chat F09).
  * - Mi Perfil ("/perfil" conectada a M02 y subpantallas).
  */
+function normalizeSearchText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9$\s.-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isWithinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1 || a.length < 4 || b.length < 4) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i += 1;
+      j += 1;
+    } else {
+      edits += 1;
+      if (edits > 1) return false;
+      if (a.length > b.length) i += 1;
+      else if (b.length > a.length) j += 1;
+      else {
+        i += 1;
+        j += 1;
+      }
+    }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+function hasTextOrFuzzyToken(normalizedHaystack: string, queryWords: string[], stems: string[]): boolean {
+  if (stems.some((stem) => normalizedHaystack.includes(stem))) return true;
+  const hayWords = normalizedHaystack.split(/\s+/).filter((w) => w.length >= 4);
+  return queryWords.some(
+    (qw) =>
+      stems.some((stem) => isWithinOneEdit(qw, stem) || qw.startsWith(stem)) &&
+      hayWords.some((hw) => stems.some((stem) => hw.includes(stem) || isWithinOneEdit(hw, stem)))
+  );
+}
+
+const SEARCH_STOPWORDS = new Set([
+  "busco",
+  "bueco",
+  "quiero",
+  "necesito",
+  "para",
+  "con",
+  "sin",
+  "menos",
+  "maximo",
+  "hasta",
+  "entre",
+  "cerca",
+  "algo",
+  "tenga",
+  "acepten",
+  "acepte",
+  "incluido",
+  "incluidos",
+  "incluida",
+  "incluidas",
+  "barato",
+  "economico",
+  "economica",
+  "solo",
+  "sola",
+]);
+
+const AMENITY_GROUPS: { stems: string[]; itemStems: string[] }[] = [
+  { stems: ["wifi", "wi-fi", "internet", "red"], itemStems: ["internet", "wifi", "wi-fi"] },
+  { stems: ["amueblad", "muebles", "cama", "escritorio", "equipad"], itemStems: ["amueblad", "parcial", "cama", "escritorio", "closet", "mueble"] },
+  { stems: ["bano privado", "sanitario privado", "bano propio"], itemStems: ["bano privado", "privado"] },
+  { stems: ["cocina", "cocineta", "estufa", "refri"], itemStems: ["cocina", "cocineta", "estufa", "refri"] },
+  { stems: ["agua"], itemStems: ["agua"] },
+  { stems: ["luz", "electricidad"], itemStems: ["luz", "electric"] },
+  { stems: ["gas"], itemStems: ["gas"] },
+  { stems: ["lavadora", "lavanderia", "lavado"], itemStems: ["lavadora", "lavanderia"] },
+  { stems: ["estacionamiento", "cochera", "cajon", "carro", "auto", "moto"], itemStems: ["estacionamiento", "cochera"] },
+];
+
+/**
+ * Ordena opciones disponibles del campus cuando la búsqueda IA devuelve 0 coincidencias exactas,
+ * evaluando tipo de espacio, género, presupuesto/rango, servicios, reglas, ubicación y palabras clave.
+ */
+export function rankPartialAiMatches(
+  availableListings: ListingItem[],
+  filtros: FiltrosIaAplicadosResponse | null,
+  query: string
+): ListingItem[] {
+  const active = availableListings.filter((item) => item.status !== "Ocupada");
+  if (active.length === 0) return [];
+
+  const q = normalizeSearchText(query);
+  const qWords = q.split(/\s+/).filter((w) => w.length >= 3);
+
+  const targetGender: ListingItem["gender"] | undefined =
+    filtros?.paraQuien === "SoloMujeres"
+      ? "Solo mujeres"
+      : filtros?.paraQuien === "SoloHombres"
+        ? "Solo hombres"
+        : filtros?.paraQuien === "Mixto"
+          ? "Mixto"
+          : /\b(solo\s+)?(mujeres|chicas|chavas|femenin[oa]s?|senoritas|damas)\b/.test(q)
+            ? "Solo mujeres"
+            : /\b(solo\s+)?(hombres|chicos|chavos|masculin[oa]s?|caballeros|varones)\b/.test(q)
+              ? "Solo hombres"
+              : /\bmixt[oa]s?\b/.test(q)
+                ? "Mixto"
+                : undefined;
+
+  const targetOccupancy: ListingItem["type"] | undefined =
+    filtros?.soloIndividual === true
+      ? "Individual"
+      : filtros?.soloIndividual === false
+        ? "Compartido"
+        : /\b(individual|privad[oa]|sol[oa])\b/.test(q)
+          ? "Individual"
+          : /\b(compartid[oa]|roomie|companer[oa])\b/.test(q)
+            ? "Compartido"
+            : undefined;
+
+  const rangeMatch = q.match(/(?:entre|de)\s*\$?\s*(\d[\d,.]*)\s*(?:y|a|-)\s*\$?\s*(\d[\d,.]*)/);
+  const rangeMin = rangeMatch ? Number(rangeMatch[1].replace(/[,.\s]/g, "")) : NaN;
+  const rangeMax = rangeMatch ? Number(rangeMatch[2].replace(/[,.\s]/g, "")) : NaN;
+
+  const priceMatch = q.match(/(?:menos\s+de|max(?:imo)?|hasta|bajo|presupuesto|no\s+mas\s+de|<=?)\s*\$?\s*(\d[\d,.]*)/);
+  const parsedPrice = priceMatch ? Number(priceMatch[1].replace(/[,.\s]/g, "")) : NaN;
+  const targetPrice =
+    typeof filtros?.precioMaxMxn === "number" && filtros.precioMaxMxn > 0
+      ? filtros.precioMaxMxn
+      : Number.isFinite(rangeMax) && rangeMax > 0
+        ? rangeMax
+        : Number.isFinite(parsedPrice) && parsedPrice > 0
+          ? parsedPrice
+          : undefined;
+  const minPriceHint = Number.isFinite(rangeMin) && rangeMin > 0 ? rangeMin : undefined;
+  const wantsCheap = /\b(barat[oa]s?|economic[oa]s?|accesibles?|bajo\s+costo)\b/.test(q);
+
+  const wantsNear = /\b(cerca|cercan[oa]|caminando|campus|a\s+pie)\b/.test(q);
+  const targetKm =
+    typeof filtros?.distanciaMaxKm === "number" && filtros.distanciaMaxKm > 0
+      ? filtros.distanciaMaxKm
+      : wantsNear
+        ? 1.5
+        : undefined;
+
+  const wantsDepto = hasTextOrFuzzyToken(q, qWords, ["departament", "depa", "depto", "dpto"]);
+  const wantsCuarto = hasTextOrFuzzyToken(q, qWords, ["cuart", "habitacion", "recamara", "pieza"]);
+  const wantsEstudio = hasTextOrFuzzyToken(q, qWords, ["estudio", "loft"]);
+  const wantsCasa = /\bcasa\b/.test(q);
+  const wantsIncludedServices = /\b(incluid[oa]s?|servicios\s+incluidos)\b/.test(q);
+
+  const wantsPets = /\b(mascota|mascotas|perro|perros|gato|gatos|pet)\b/.test(q) && !/\b(sin|no)\s+mascota/.test(q);
+  const wantsNoSmoking = /\b(no\s+fumar|libre\s+de\s+humo)\b/.test(q);
+  const wantsVisits = /\bvisitas?\b/.test(q) && !/\b(sin|no)\s+visitas?/.test(q);
+
+  const requestedAmenities = AMENITY_GROUPS.filter((grp) =>
+    hasTextOrFuzzyToken(q, qWords, grp.stems)
+  );
+
+  const freeKeywords = qWords.filter(
+    (w) => w.length >= 4 && !SEARCH_STOPWORDS.has(w) && !/^\d+$/.test(w)
+  );
+
+  const scored = active.map((item) => {
+    let score = 0;
+    const normTitle = normalizeSearchText(`${item.title} ${item.name} ${item.property}`);
+    const normServices = normalizeSearchText(
+      item.services.map((s) => `${s.name} ${s.included ? "incluido" : "aparte"}`).join(" ")
+    );
+    const normRules = normalizeSearchText(item.rules);
+    const normZone = normalizeSearchText(`${item.zone} ${item.address ?? ""} ${item.distance}`);
+    const normEquip = normalizeSearchText(`${item.furniture} ${item.bath} ${item.items}`);
+    const normFull = `${normTitle} ${normServices} ${normRules} ${normZone} ${normEquip}`;
+
+    if (targetGender) {
+      if (item.gender === targetGender) score += 3;
+      else if (item.gender === "Mixto") score += 1;
+    }
+    if (wantsDepto && normTitle.includes("departamento")) score += 2;
+    if (wantsCuarto && (normTitle.includes("habitacion") || normTitle.includes("cuarto"))) score += 2;
+    if (wantsEstudio && normTitle.includes("estudio")) score += 2;
+    if (wantsCasa && normTitle.includes("casa")) score += 2;
+    if (targetOccupancy && item.type === targetOccupancy) score += 2;
+
+    if (targetPrice !== undefined) {
+      const withinMin = minPriceHint === undefined || item.price >= minPriceHint;
+      if (item.price <= targetPrice && withinMin) score += 2;
+      else if (item.price <= targetPrice * 1.4) score += 1;
+    } else if (wantsCheap && item.price <= 3000) {
+      score += 2;
+    }
+
+    if (targetKm !== undefined && item.km <= targetKm) score += 1;
+
+    for (const grp of requestedAmenities) {
+      const hayAmenity = `${normServices} ${normEquip} ${normZone}`;
+      if (grp.itemStems.some((st) => hayAmenity.includes(st))) {
+        score += 2;
+        if (
+          wantsIncludedServices &&
+          item.services.some(
+            (s) => s.included && grp.itemStems.some((st) => normalizeSearchText(s.name).includes(st))
+          )
+        ) {
+          score += 1;
+        }
+      }
+    }
+
+    if (wantsPets && /\b(aceptan?\s+mascotas?|pet\s*friendly|mascotas?\s+permitid)\b/.test(normRules) && !/\bno\s+(?:se\s+)?aceptan?\s+mascotas?\b/.test(normRules)) {
+      score += 2;
+    }
+    if (wantsVisits && /\bvisitas?\b/.test(normRules) && !/\b(?:prohibid|no\s+(?:se\s+)?permiten?)\s+visitas?\b/.test(normRules)) {
+      score += 1;
+    }
+    if (wantsNoSmoking && /\b(no\s+fumar|prohibido\s+fumar|libre\s+de\s+humo)\b/.test(normRules)) {
+      score += 1;
+    }
+
+    const hayWords = normFull.split(/\s+/).filter((w) => w.length >= 4);
+    for (const kw of freeKeywords) {
+      if (normFull.includes(kw) || hayWords.some((hw) => isWithinOneEdit(kw, hw))) {
+        score += 1;
+      }
+    }
+
+    const priceDelta = targetPrice !== undefined ? Math.abs(item.price - targetPrice) : item.price;
+    return { item, score, priceDelta };
+  });
+
+  const matching = scored.filter((entry) => entry.score > 0);
+  const pool = matching.length > 0 ? matching : scored;
+  return pool
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.priceDelta !== b.priceDelta) return a.priceDelta - b.priceDelta;
+      return a.item.km - b.item.km;
+    })
+    .slice(0, 6)
+    .map((entry) => entry.item);
+}
+
 export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route }) => {
   const {
     status,
@@ -242,12 +490,14 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResults, setAiResults] = useState<ListingItem[] | null>(null);
+  const [aiLastFilters, setAiLastFilters] = useState<FiltrosIaAplicadosResponse | null>(null);
 
   const clearAiSearch = useCallback(() => {
     setAiQuery("");
     setAiSummary(null);
     setAiError(null);
     setAiResults(null);
+    setAiLastFilters(null);
   }, []);
 
   const resetGuestExplorationFilters = useCallback(() => {
@@ -781,6 +1031,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   };
 
   const handleAiSearch = async () => {
+    if (aiLoading) return;
     const trimmed = aiQuery.trim();
     if (trimmed.length < 3) {
       setAiError("Escribe al menos 3 caracteres describiendo qué alojamiento buscas.");
@@ -808,10 +1059,20 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         .filter((item) => item.status !== "Ocupada");
       setAiSummary(res.resumen);
       setAiResults(mapped);
+      setAiLastFilters(res.filtrosAplicados ?? null);
+      setSelectedPinId(mapped[0]?.id ?? null);
       if (!selectedUniversity || changingUni) {
         const appliedUniId = res.filtrosAplicados?.universidadId;
+        const appliedUniName = res.filtrosAplicados?.universidadNombre?.trim().toLowerCase();
         const inferredUni =
           (appliedUniId ? universities.find((u) => u.id === appliedUniId) : undefined) ??
+          (appliedUniName
+            ? universities.find(
+                (u) =>
+                  u.siglas.toLowerCase() === appliedUniName ||
+                  u.nombre.toLowerCase().includes(appliedUniName)
+              )
+            : undefined) ??
           (mapped.length > 0
             ? universities.find((u) => u.activa && UUID_REGEX.test(u.id)) ?? universities[0]
             : undefined);
@@ -885,7 +1146,21 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     sortBy,
   ]);
 
-  const displayedListings = aiResults ?? filteredListings;
+  const displayedListings = useMemo(() => {
+    if (!aiResults) return filteredListings;
+    if (sortBy === "Menor precio") {
+      return [...aiResults].sort((a, b) => a.price - b.price);
+    }
+    if (sortBy === "Más cerca") {
+      return [...aiResults].sort((a, b) => a.km - b.km);
+    }
+    return aiResults;
+  }, [aiResults, filteredListings, sortBy]);
+
+  const aiPartialMatches = useMemo(() => {
+    if (aiResults === null || aiResults.length > 0) return [];
+    return rankPartialAiMatches(listings, aiLastFilters, aiQuery);
+  }, [aiLastFilters, aiQuery, aiResults, listings]);
   const selectedPinListing: ListingItem | undefined =
     (selectedPinCardListing &&
     selectedPinCardListing.id === selectedPinId &&
@@ -1842,14 +2117,32 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     <Note tone="mint" title="Sin coincidencias exactas">
                       {`0 coincidencias exactas. Hay ${filteredListings.length} ${filteredListings.length === 1 ? "alojamiento disponible" : "alojamientos disponibles"} cerca de ${activeUniversity.siglas}.`}
                     </Note>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      full={false}
-                      onPress={clearAiSearch}
-                    >
-                      Ver opciones disponibles
-                    </Button>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      {aiPartialMatches.length > 0 ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          full={false}
+                          onPress={() => {
+                            setAiResults(aiPartialMatches);
+                            setSelectedPinId(aiPartialMatches[0].id);
+                            setAiSummary(
+                              `Mostrando ${aiPartialMatches.length} opciones disponibles que cumplen la mayoría de tus criterios.`
+                            );
+                          }}
+                        >
+                          {`Ver ${aiPartialMatches.length} similares`}
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        full={false}
+                        onPress={clearAiSearch}
+                      >
+                        Ver opciones disponibles
+                      </Button>
+                    </View>
                   </View>
                 ) : aiSummary ? (
                   <View style={styles.aiSummaryWrap}>

@@ -1,6 +1,7 @@
 import React from "react";
 import renderer, { act } from "react-test-renderer";
 import {
+  normalizeFurnitureList,
   PublishPropertyScreen,
   PublishServicesScreen,
   PublishTermsScreen,
@@ -164,5 +165,21 @@ describe("Pruebas Unitarias de Pantallas de Publicación y Verificación (Publis
 
     expect(tree).not.toBeNull();
     expect(tree?.toJSON()).toBeDefined();
+  });
+
+  test("normalizeFurnitureList unifica mayúsculas, acentos y elimina duplicados para cumplir el backend", () => {
+    expect(
+      normalizeFurnitureList([
+        "Cama",
+        "escritorio",
+        "clóset",
+        "Clóset",
+        "closet",
+        "sofá",
+        "Sofá",
+        "Refrigerador",
+        "silla",
+      ])
+    ).toEqual(["Cama", "Escritorio", "Clóset", "Sofá", "Refrigerador", "Silla"]);
   });
 });
