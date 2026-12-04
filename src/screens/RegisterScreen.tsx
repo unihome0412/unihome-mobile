@@ -253,6 +253,9 @@ export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
           ...prev,
           correo: "Este correo ya está registrado en UniHome.",
         }));
+      } else if (duplicateEmailConflict) {
+        setDuplicateEmailConflict(false);
+        setFieldErrors((prev) => ({ ...prev, correo: undefined }));
       }
     }
   };

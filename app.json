@@ -9,7 +9,7 @@
     "newArchEnabled": true,
     "android": {
       "package": "mx.unihome.app",
-      "versionCode": 1000001,
+      "versionCode": 1000002,
       "permissions": ["android.permission.POST_NOTIFICATIONS"],
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF"

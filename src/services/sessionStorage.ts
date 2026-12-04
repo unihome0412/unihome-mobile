@@ -218,6 +218,28 @@ export const sessionStorage = {
     return list.includes(clean);
   },
 
+  async removeRegisteredEmail(email: string): Promise<void> {
+    const clean = email.trim().toLowerCase();
+    if (!clean) return;
+    inMemoryRegisteredEmails.delete(clean);
+    try {
+      const stored = await SecureStore.getItemAsync(REGISTERED_EMAILS_KEY);
+      if (stored) {
+        const parsed: string[] = JSON.parse(stored);
+        const filtered = parsed
+          .map((e) => e.trim().toLowerCase())
+          .filter((e) => e && e !== clean);
+        filtered.forEach((e) => inMemoryRegisteredEmails.add(e));
+        await SecureStore.setItemAsync(
+          REGISTERED_EMAILS_KEY,
+          JSON.stringify(Array.from(inMemoryRegisteredEmails))
+        );
+      }
+    } catch {
+      // Ignorar si no se puede actualizar SecureStore
+    }
+  },
+
   getReadConversationsSync(email?: string | null): Record<string, number> {
     const prefix = `${normalizeScopeEmail(email)}::`;
     const out: Record<string, number> = {};

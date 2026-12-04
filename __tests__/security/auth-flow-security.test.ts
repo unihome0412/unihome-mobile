@@ -30,6 +30,8 @@ jest.mock("../../src/services/sessionStorage", () => {
       }),
       isEmailRegistered: jest.fn(async () => false),
       addRegisteredEmail: jest.fn(async () => {}),
+      removeRegisteredEmail: jest.fn(async () => {}),
+      purgeAccountLocalReadState: jest.fn(async () => {}),
       clearSession: jest.fn(async () => {
         mockAccess = null;
         mockExpires = null;
@@ -250,5 +252,27 @@ describe("Seguridad en Flujos de Autenticación (ST-F01-001, ST-F01-002, ST-F02-
     expect(onExpired).toHaveBeenCalledTimes(1);
 
     registerSessionExpiredHandler(null);
+  });
+
+  test("eliminarMiCuenta elimina el correo de la caché local para permitir volver a registrarlo", async () => {
+    (sessionStorage.getAccessToken as jest.Mock).mockReturnValue("valid-access");
+    (sessionStorage.getExpiresAt as jest.Mock).mockReturnValue("2099-01-01T00:00:00Z");
+    (sessionStorage.getSessionEmail as jest.Mock).mockResolvedValueOnce("baja@uttt.edu.mx");
+
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 204,
+      headers: { get: () => null },
+      text: async () => "",
+    } as unknown as Response);
+
+    await authApi.eliminarMiCuenta({
+      contrasena: "Password123!",
+      confirmacionPerdidaInformacion: true,
+    });
+
+    expect(sessionStorage.removeRegisteredEmail).toHaveBeenCalledWith("baja@uttt.edu.mx");
+    expect(sessionStorage.purgeAccountLocalReadState).toHaveBeenCalledWith("baja@uttt.edu.mx");
+    expect(sessionStorage.clearSession).toHaveBeenCalled();
   });
 });

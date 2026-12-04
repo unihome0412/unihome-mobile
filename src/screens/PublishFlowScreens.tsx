@@ -59,35 +59,93 @@ import { RootStackParamList } from "../../App";
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// JPEG mínimo válido (1x1) como último respaldo si un asset empaquetado en APK release no expone file://
+const FALLBACK_JPEG_BASE64 =
+  "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD9U6KKKAP/2Q==";
+
+function isUploadableLocalUri(uri?: string | null): uri is string {
+  return Boolean(uri && /^(file|content):\/\//i.test(uri.trim()));
+}
+
+async function materializeCacheFileFromUri(
+  sourceUri: string | undefined,
+  fileName: string
+): Promise<string | null> {
+  if (process.env.NODE_ENV === "test") return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require("expo-file-system/legacy") as {
+      cacheDirectory?: string | null;
+      downloadAsync?: (uri: string, fileUri: string) => Promise<{ uri: string }>;
+      writeAsStringAsync?: (
+        fileUri: string,
+        contents: string,
+        options?: { encoding?: string }
+      ) => Promise<void>;
+    };
+    const cacheDir = fs.cacheDirectory;
+    if (!cacheDir) return null;
+    const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const targetUri = `${cacheDir}${safeName}`;
+    if (sourceUri && /^https?:\/\//i.test(sourceUri) && typeof fs.downloadAsync === "function") {
+      const downloaded = await fs.downloadAsync(sourceUri, targetUri);
+      if (isUploadableLocalUri(downloaded?.uri)) return downloaded.uri;
+    }
+    if (typeof fs.writeAsStringAsync === "function") {
+      await fs.writeAsStringAsync(targetUri, FALLBACK_JPEG_BASE64, { encoding: "base64" });
+      return targetUri;
+    }
+  } catch {
+    // Fallback silencioso a Image.resolveAssetSource
+  }
+  return null;
+}
+
 export async function resolveUploadableFile(
   photo: ListingPhoto,
   fileName: string
 ): Promise<{ uri: string; name: string; type: string }> {
+  const mimeType =
+    typeof photo === "string" && photo.toLowerCase().endsWith(".png")
+      ? "image/png"
+      : "image/jpeg";
+
   if (typeof photo === "string") {
+    if (isUploadableLocalUri(photo)) {
+      return { uri: photo, name: fileName, type: mimeType };
+    }
+    const cached = await materializeCacheFileFromUri(photo, fileName);
     return {
-      uri: photo,
+      uri: cached ?? photo,
       name: fileName,
-      type: photo.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg",
+      type: mimeType,
     };
   }
 
   try {
     const asset = Asset.fromModule(photo);
     await asset.downloadAsync();
-    if (asset.localUri || asset.uri) {
-      return {
-        uri: asset.localUri ?? asset.uri,
-        name: fileName,
-        type: "image/jpeg",
-      };
+    if (isUploadableLocalUri(asset.localUri)) {
+      return { uri: asset.localUri, name: fileName, type: "image/jpeg" };
+    }
+    if (isUploadableLocalUri(asset.uri)) {
+      return { uri: asset.uri, name: fileName, type: "image/jpeg" };
+    }
+    const cached = await materializeCacheFileFromUri(asset.uri, fileName);
+    if (cached) {
+      return { uri: cached, name: fileName, type: "image/jpeg" };
     }
   } catch {
     // Continúa a Image.resolveAssetSource en entornos de prueba
   }
 
   const resolved = Image.resolveAssetSource?.(photo);
+  if (isUploadableLocalUri(resolved?.uri)) {
+    return { uri: resolved.uri, name: fileName, type: "image/jpeg" };
+  }
+  const cachedFallback = await materializeCacheFileFromUri(resolved?.uri, fileName);
   return {
-    uri: resolved?.uri || `file:///assets/${fileName}`,
+    uri: cachedFallback || resolved?.uri || `file:///assets/${fileName}`,
     name: fileName,
     type: "image/jpeg",
   };
@@ -105,6 +163,31 @@ export async function resolveUploadableFiles(
 
 const ALL_SERVICES = Object.keys(UI_SERVICE_TO_ENUM);
 const FURNITURE_OPTIONS = [...CANONICAL_FURNITURE_OPTIONS];
+
+function normalizeFurnitureKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+const CANONICAL_FURNITURE_MAP = new Map<string, string>(
+  CANONICAL_FURNITURE_OPTIONS.map((item) => [normalizeFurnitureKey(item), item])
+);
+
+export function normalizeFurnitureList(items: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of items) {
+    const canonical = CANONICAL_FURNITURE_MAP.get(normalizeFurnitureKey(raw));
+    if (canonical && !seen.has(canonical)) {
+      seen.add(canonical);
+      result.push(canonical);
+    }
+  }
+  return result;
+}
 
 const UNIT_TEMPLATES: {
   label: string;
@@ -338,6 +421,7 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
   };
 
   const handleGenerateDraftWithAi = async () => {
+    if (aiDraftLoading) return;
     setErrorMsg(null);
     setAiDraftNote(null);
     setAiDraftLoading(true);
@@ -354,10 +438,22 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
         notasReglas: draftProperty.rules.trim().slice(0, 500) || null,
       });
 
+      const nextZone = res.informacionZona?.trim()
+        ? res.informacionZona.trim().slice(0, 1000)
+        : null;
+      const nextRules = res.reglasConvivencia?.trim()
+        ? res.reglasConvivencia.trim().slice(0, 2000)
+        : null;
+
+      if (!nextZone && !nextRules) {
+        setErrorMsg("El asistente IA no devolvió texto nuevo; intenta agregar más notas de referencia.");
+        return;
+      }
+
       setDraftProperty((prev) => ({
         ...prev,
-        zone: (res.informacionZona ?? prev.zone).slice(0, 1000),
-        rules: (res.reglasConvivencia ?? prev.rules).slice(0, 2000),
+        zone: nextZone ?? prev.zone,
+        rules: nextRules ?? prev.rules,
       }));
       setAiDraftNote(
         "Propuesta generada con IA. Revísala y ajústala a tu gusto antes de continuar."
@@ -763,13 +859,14 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
   const { draftProperty, draftUnit, setDraftUnit } = useAppData();
   const [selectedFurnitures, setSelectedFurnitures] = useState<string[]>(() =>
     draftUnit.furniture
-      ? draftUnit.furniture.split(",").map((s) => s.trim()).filter(Boolean)
+      ? normalizeFurnitureList(draftUnit.furniture.split(","))
       : ["Cama", "Escritorio", "Clóset"]
   );
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const applyTemplate = (tpl: (typeof UNIT_TEMPLATES)[number]) => {
+    const canonicalList = normalizeFurnitureList(tpl.furniture.split(","));
     setDraftUnit((prev) => ({
       ...prev,
       category: tpl.category,
@@ -778,19 +875,18 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
       bath: tpl.bath,
       size: tpl.size,
       furnished: tpl.furnished,
-      furniture: tpl.furniture,
+      furniture: canonicalList.join(", "),
       plantillaBase: tpl.plantillaBase,
     }));
-    setSelectedFurnitures(
-      tpl.furniture.split(",").map((s) => s.trim()).filter(Boolean)
-    );
+    setSelectedFurnitures(canonicalList);
   };
 
   const toggleFurnitureItem = (item: string) => {
     setSelectedFurnitures((prev) => {
-      const next = prev.includes(item)
-        ? prev.filter((x) => x !== item)
-        : [...prev, item];
+      const normalizedPrev = normalizeFurnitureList(prev);
+      const next = normalizedPrev.includes(item)
+        ? normalizedPrev.filter((x) => x !== item)
+        : normalizeFurnitureList([...normalizedPrev, item]);
       setDraftUnit((u) => ({ ...u, furniture: next.join(", ") }));
       return next;
     });
@@ -869,15 +965,12 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
       setErrorMsg("La superficie debe estar entre 1 y 2,000 m².");
       return;
     }
-    const parsedFurniture = draftUnit.furniture
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (draftUnit.furnished !== "Sin muebles" && parsedFurniture.length === 0) {
+    const canonicalFurnitures = normalizeFurnitureList(selectedFurnitures);
+    if (draftUnit.furnished !== "Sin muebles" && canonicalFurnitures.length === 0) {
       setErrorMsg("Selecciona al menos 1 mueble incluido del catálogo.");
       return;
     }
-    if (parsedFurniture.length > CANONICAL_FURNITURE_OPTIONS.length) {
+    if (canonicalFurnitures.length > CANONICAL_FURNITURE_OPTIONS.length) {
       setErrorMsg(
         `Puedes seleccionar máximo ${CANONICAL_FURNITURE_OPTIONS.length} muebles incluidos.`
       );
@@ -900,31 +993,36 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
         return;
       }
 
-      const unitRes = await authApi.crearUnidad(draftProperty.id, {
-        tipoUnidad: toTipoUnidadEnum(draftUnit.category),
-        ocupacion: toOcupacionEnum(draftUnit.occupancy),
-        lugares: numericPlaces,
-        precioMensualPorLugarMxn: numericPrice,
-        tamanoM2: numericSize,
-        paraQuien: toParaQuienEnum(draftUnit.gender),
-        bano: toBanoEnum(draftUnit.bath),
-        mobiliario: toMobiliarioEnum(draftUnit.furnished),
-        muebles:
-          draftUnit.furnished === "Sin muebles" ? [] : selectedFurnitures,
-        plantillaBase: draftUnit.plantillaBase ?? null,
-      });
+      let unitId = draftUnit.id && UUID_REGEX.test(draftUnit.id) ? draftUnit.id : "";
+      if (!unitId) {
+        const unitRes = await authApi.crearUnidad(draftProperty.id, {
+          tipoUnidad: toTipoUnidadEnum(draftUnit.category),
+          ocupacion: toOcupacionEnum(draftUnit.occupancy),
+          lugares: numericPlaces,
+          precioMensualPorLugarMxn: numericPrice,
+          tamanoM2: numericSize,
+          paraQuien: toParaQuienEnum(draftUnit.gender),
+          bano: toBanoEnum(draftUnit.bath),
+          mobiliario: toMobiliarioEnum(draftUnit.furnished),
+          muebles:
+            draftUnit.furnished === "Sin muebles" ? [] : canonicalFurnitures,
+          plantillaBase: draftUnit.plantillaBase ?? null,
+        });
+        unitId = unitRes.id;
+        setDraftUnit((prev) => ({ ...prev, id: unitId }));
+      }
 
       const uploadFiles = await resolveUploadableFiles(draftUnit.photos);
-      await authApi.subirFotosUnidad(unitRes.id, uploadFiles);
+      await authApi.subirFotosUnidad(unitId, uploadFiles);
 
-      await authApi.actualizarZonaReglasUnidad(unitRes.id, {
+      await authApi.actualizarZonaReglasUnidad(unitId, {
         informacionZona: draftProperty.zone.trim(),
         reglasConvivencia: draftProperty.rules.trim(),
       });
 
       setDraftUnit((prev) => ({
         ...prev,
-        id: unitRes.id,
+        id: unitId,
         photos: prev.photos.length > 0 ? prev.photos : [DEFAULT_PHOTOS[0]],
       }));
       navigation.navigate("PublishServices");
