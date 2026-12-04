@@ -360,6 +360,42 @@ export interface CrearPropiedadInput {
   numeroUnidad?: string | null;
 }
 
+export interface BusquedaIaInput {
+  consulta: string;
+  universidadId?: string | null;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface FiltrosIaAplicadosResponse {
+  universidadId: string;
+  universidadNombre: string;
+  distanciaMaxKm: number | null;
+  precioMaxMxn: number | null;
+  soloIndividual: boolean | null;
+  paraQuien: ParaQuienUnidad | null;
+}
+
+export interface BusquedaIaResponse {
+  resumen: string;
+  filtrosAplicados: FiltrosIaAplicadosResponse;
+  resultados: UnidadTarjetaResponse[];
+  total: number;
+}
+
+export interface RedaccionEspacioInput {
+  tipoPropiedad: TipoPropiedad;
+  colonia?: string | null;
+  universidadId?: string | null;
+  notasZona?: string | null;
+  notasReglas?: string | null;
+}
+
+export interface RedaccionEspacioResponse {
+  informacionZona: string;
+  reglasConvivencia: string;
+}
+
 export interface PropiedadResponse {
   id: string;
   nombre: string;
@@ -430,11 +466,11 @@ export type EstadoVinculoOcupacion = "Activo" | "Finalizado";
 
 export type TipoNotificacion = number;
 
-export type ConceptoRentaNombre = number;
+export type ConceptoRentaNombre = "Renta" | "Mantenimiento" | "Luz" | "Gas";
 
-export type MetodoDivisionRenta = number | "Igual" | "Personalizada";
+export type MetodoDivisionRenta = "Igual" | "Personalizada";
 
-export type EstadoPagoRenta = number;
+export type EstadoPagoRenta = number | "Pendiente" | "Parcial" | "Registrado";
 
 export interface ConversacionResponse {
   conversacionId: string;
@@ -564,7 +600,7 @@ export interface CuotaRentaResponse {
 
 export interface DividirRentaInput {
   metodo: MetodoDivisionRenta;
-  cuotas: CuotaRentaInput[];
+  cuotas?: CuotaRentaInput[];
 }
 
 export interface RentaPeriodoResponse {
@@ -679,7 +715,7 @@ export interface EditarCuentaAdminInput {
   correo: string;
 }
 
-export type EstadoReparacion = number | "Pendiente" | "EnProceso" | "Atendido";
+export type EstadoReparacion = "Pendiente" | "EnProceso" | "Atendido";
 
 export interface ReparacionFotoResponse {
   contentType: string;
@@ -848,6 +884,13 @@ function extractPaginationMeta(headers: Headers | undefined): PaginationMeta {
   };
 }
 
+export function cleanTechnicalErrorMessage(msg: string): string {
+  return msg
+    .replace(/\s*\(Parameter\s+'[^']+'\)\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 async function parseErrorResponse(response: Response): Promise<ApiClientError> {
   const retryHeader = response.headers.get("Retry-After");
   const retryAfterSeconds = retryHeader ? Number(retryHeader) || undefined : undefined;
@@ -860,8 +903,27 @@ async function parseErrorResponse(response: Response): Promise<ApiClientError> {
   }
 
   const status = response.status;
-  const detail = body?.detail || body?.title;
+  const rawDetail = body?.detail || body?.title;
+  const cleanedRawDetail = rawDetail ? cleanTechnicalErrorMessage(rawDetail) : undefined;
   const fieldErrors = body?.errors ?? {};
+  const rawFirstFieldMsg = Object.values(fieldErrors)
+    .flat()
+    .find((m) => typeof m === "string" && m.trim().length > 0);
+  const firstFieldMsg = rawFirstFieldMsg
+    ? cleanTechnicalErrorMessage(rawFirstFieldMsg)
+    : undefined;
+
+  let detail = cleanedRawDetail;
+  if (
+    firstFieldMsg &&
+    (!detail || detail.trim() === "Revise los campos indicados en errors.")
+  ) {
+    detail = /JSON value could not be converted/i.test(firstFieldMsg)
+      ? "Uno de los valores enviados no es válido. Actualiza la pantalla e inténtalo de nuevo."
+      : firstFieldMsg;
+  } else if (detail?.trim() === "Revise los campos indicados en errors.") {
+    detail = "No pudimos procesar la solicitud. Revisa los datos e inténtalo de nuevo.";
+  }
 
   let defaultMessage = "Ocurrió un problema al comunicarnos con el servidor. Inténtalo de nuevo.";
   if (status === 400) {
@@ -946,6 +1008,12 @@ export async function refreshSessionSingleFlight(): Promise<TokenResponse | null
   return activeRefreshPromise;
 }
 
+let sessionExpiredListener: (() => void) | null = null;
+
+export function registerSessionExpiredHandler(handler: (() => void) | null): void {
+  sessionExpiredListener = handler;
+}
+
 /**
  * Función interna de transporte HTTP con soporte para rutas protegidas, FormData y renovación única ante 401.
  */
@@ -1021,6 +1089,7 @@ async function executeAuthorizedFetch(
       return executeAuthorizedFetch(path, { ...options, isRetry: true });
     }
     await sessionStorage.clearSession();
+    sessionExpiredListener?.();
   }
 
   if (!response.ok) {
@@ -1257,11 +1326,13 @@ export const authApi = {
    * EP-M01-09: DELETE /api/v1/cuentas/mi-cuenta
    */
   async eliminarMiCuenta(payload: EliminarCuentaRequest): Promise<void> {
+    const currentEmail = await sessionStorage.getSessionEmail();
     await request<void>("/api/v1/cuentas/mi-cuenta", {
       method: "DELETE",
       body: payload,
       requiresAuth: true,
     });
+    await sessionStorage.purgeAccountLocalReadState?.(currentEmail);
     await sessionStorage.clearSession();
   },
 
@@ -1403,6 +1474,43 @@ export const authApi = {
       }
     );
     return { items: data, pagination };
+  },
+
+  /**
+   * EP-M04-IA: POST /api/v1/exploracion/busqueda-ia
+   * Búsqueda en lenguaje natural procesada 100% en servidor (sin claves API en el cliente).
+   */
+  async buscarConIa(input: BusquedaIaInput): Promise<BusquedaIaResponse> {
+    return request<BusquedaIaResponse>("/api/v1/exploracion/busqueda-ia", {
+      method: "POST",
+      body: {
+        consulta: input.consulta,
+        universidadId: input.universidadId ?? null,
+        page: input.page ?? 1,
+        pageSize: input.pageSize ?? 10,
+      },
+      requiresAuth: Boolean(sessionStorage.getAccessToken()),
+    });
+  },
+
+  /**
+   * EP-M05-IA: POST /api/v1/asistente/redaccion-espacio
+   * Genera borradores de zona y reglas de convivencia en servidor (sin claves API en el cliente).
+   */
+  async redactarEspacioConIa(
+    input: RedaccionEspacioInput
+  ): Promise<RedaccionEspacioResponse> {
+    return request<RedaccionEspacioResponse>("/api/v1/asistente/redaccion-espacio", {
+      method: "POST",
+      body: {
+        tipoPropiedad: input.tipoPropiedad,
+        colonia: input.colonia ?? null,
+        universidadId: input.universidadId ?? null,
+        notasZona: input.notasZona ?? null,
+        notasReglas: input.notasReglas ?? null,
+      },
+      requiresAuth: true,
+    });
   },
 
   /**

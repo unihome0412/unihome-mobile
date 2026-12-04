@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -12,6 +13,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
   Button,
@@ -23,18 +25,23 @@ import {
   PageHeader,
   Tag,
 } from "../components/ui";
+import { useOptionalAppData } from "../context/AppDataContext";
 import { money } from "../data/listingsCatalog";
 import {
   ApiError,
   authApi,
+  type ConversacionResumenResponse,
   type EstadoOcupacionUnidad,
+  type EstadoReparacion,
   type InquilinoResponse,
   type InvitacionUnidadResponse,
   type MiPropiedadResponse,
+  type ResumenInquilinoItemResponse,
   type TipoPropiedad,
   type UnidadResponse,
   type VinculoOcupacionResponse,
 } from "../services/authApi";
+import { sessionStorage } from "../services/sessionStorage";
 import { colors, fonts } from "../theme/tokens";
 import { RootStackParamList } from "../../App";
 
@@ -78,12 +85,44 @@ function publicationTagTone(
   return "slate";
 }
 
+function isRepairOpen(estado: EstadoReparacion): boolean {
+  return estado === "Pendiente" || estado === "EnProceso";
+}
+
+async function fetchUnitRepairsSummary(
+  unitId: string
+): Promise<{ openCount: number; pendingCount: number }> {
+  if (typeof authApi.listarReparacionesUnidad !== "function") {
+    return { openCount: 0, pendingCount: 0 };
+  }
+  try {
+    const items = await Promise.resolve(authApi.listarReparacionesUnidad(unitId));
+    if (!Array.isArray(items)) return { openCount: 0, pendingCount: 0 };
+    const openCount = items.filter((r) => isRepairOpen(r.estado)).length;
+    const pendingCount = items.filter((r) => r.estado === "Pendiente").length;
+    return { openCount, pendingCount };
+  } catch {
+    return { openCount: 0, pendingCount: 0 };
+  }
+}
+
+async function fetchOpenRepairsCount(unitId: string): Promise<number> {
+  const summary = await fetchUnitRepairsSummary(unitId);
+  return summary.openCount;
+}
+
+function getCurrentPeriodoShort(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
 type MyPropertiesProps = NativeStackScreenProps<RootStackParamList, "MyProperties">;
 
 export interface MyPropertiesContentProps {
   navigation: {
     navigate: MyPropertiesProps["navigation"]["navigate"];
     goBack?: () => void;
+    addListener?: MyPropertiesProps["navigation"]["addListener"];
   };
   embedded?: boolean;
 }
@@ -102,9 +141,30 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [properties, setProperties] = useState<MiPropiedadResponse[]>([]);
+  const [openRepairsByUnit, setOpenRepairsByUnit] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const syncOpenRepairsMap = useCallback(async (propsList: MiPropiedadResponse[]) => {
+    const roomIds = propsList.flatMap((p) => p.habitaciones.map((r) => r.id));
+    if (roomIds.length === 0) return;
+    const pairs = await Promise.all(
+      roomIds.map(async (id) => [id, await fetchOpenRepairsCount(id)] as const)
+    );
+    const nextMap: Record<string, number> = {};
+    let hasPositive = false;
+    for (const [id, count] of pairs) {
+      if (count > 0) {
+        nextMap[id] = count;
+        hasPositive = true;
+      }
+    }
+    setOpenRepairsByUnit((prev) => {
+      if (!hasPositive && Object.keys(prev).length === 0) return prev;
+      return nextMap;
+    });
+  }, []);
 
   const buildFiltros = useCallback(
     (tipo: TipoPropiedadFilter, estado: EstadoHabitacionFilter) => ({
@@ -128,6 +188,7 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
           setUnfilteredCount(safe.length);
         }
         setErrorMsg(null);
+        void syncOpenRepairsMap(safe);
       })
       .catch((err) => {
         if (!active) return;
@@ -143,9 +204,11 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
     return () => {
       active = false;
     };
-  }, [tipoFilter, estadoFilter, buildFiltros]);
+  }, [tipoFilter, estadoFilter, buildFiltros, syncOpenRepairsMap]);
 
-  const handleRefresh = async () => {
+  const hasMountedFocusRef = useRef(false);
+
+  const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     setErrorMsg(null);
     try {
@@ -157,6 +220,7 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
       if (tipoFilter === "Todas" && estadoFilter === "Todos") {
         setUnfilteredCount(safe.length);
       }
+      await syncOpenRepairsMap(safe);
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.detail || err.message);
@@ -166,7 +230,19 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
     } finally {
       setRefreshing(false);
     }
-  };
+  }, [buildFiltros, estadoFilter, syncOpenRepairsMap, tipoFilter]);
+
+  useEffect(() => {
+    if (typeof navigation.addListener !== "function") return;
+    const unsubscribe = navigation.addListener("focus", () => {
+      if (!hasMountedFocusRef.current) {
+        hasMountedFocusRef.current = true;
+        return;
+      }
+      void handleRefresh();
+    });
+    return unsubscribe;
+  }, [handleRefresh, navigation]);
 
   const activeFiltersCount =
     (tipoFilter !== "Todas" ? 1 : 0) + (estadoFilter !== "Todos" ? 1 : 0);
@@ -332,10 +408,18 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
         ) : null}
 
         {errorMsg ? (
-          <View style={styles.mb12}>
+          <View style={[styles.mb12, { gap: 10 }]}>
             <Note tone="danger" title="Error al cargar propiedades">
               {errorMsg}
             </Note>
+            <Button
+              variant="secondary"
+              size="sm"
+              full={false}
+              onPress={() => void handleRefresh()}
+            >
+              Reintentar
+            </Button>
           </View>
         ) : null}
 
@@ -398,7 +482,7 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
                           }
                           style={styles.roomRow}
                         >
-                          <View style={{ flex: 1 }}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
                             <Text style={styles.roomTitle}>
                               {room.tipoUnidad} #{idx + 1}
                             </Text>
@@ -406,9 +490,23 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
                               Toca para ver detalle, inquilinos o código de invitación
                             </Text>
                           </View>
-                          <Tag tone={occupancyTagTone(room.estado)}>
-                            {room.estado}
-                          </Tag>
+                          <View style={styles.roomBadgesCol}>
+                            {(openRepairsByUnit[room.id] ?? 0) > 0 ? (
+                              <View style={styles.repairAlertPill}>
+                                <Icon name="alert" size={12} color={colors.white} />
+                                <Text style={styles.repairAlertPillText}>
+                                  {openRepairsByUnit[room.id] === 1
+                                    ? "1 reporte"
+                                    : `${openRepairsByUnit[room.id]} reportes`}
+                                </Text>
+                              </View>
+                            ) : null}
+                            <View style={styles.roomStatusWrap}>
+                              <Tag tone={occupancyTagTone(room.estado)}>
+                                {room.estado}
+                              </Tag>
+                            </View>
+                          </View>
                           <Icon name="chevRight" size={16} color={colors.slate400} />
                         </Pressable>
                       );
@@ -448,23 +546,29 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
 
   const [unit, setUnit] = useState<UnidadResponse | null>(null);
   const [tenants, setTenants] = useState<InquilinoResponse[]>([]);
+  const [openRepairsCount, setOpenRepairsCount] = useState(0);
+  const [pendingRepairsCount, setPendingRepairsCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [togglingMaint, setTogglingMaint] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const hasMountedFocusRef = useRef(false);
 
   useEffect(() => {
     let active = true;
     Promise.all([
       authApi.obtenerDetalleUnidad(unitId),
       authApi.listarInquilinosUnidad(unitId),
+      fetchUnitRepairsSummary(unitId),
     ])
-      .then(([detailData, tenantsData]) => {
+      .then(([detailData, tenantsData, repairsSummary]) => {
         if (!active) return;
         setUnit(detailData);
         setTenants(Array.isArray(tenantsData) ? tenantsData : []);
+        setOpenRepairsCount(repairsSummary.openCount);
+        setPendingRepairsCount(repairsSummary.pendingCount);
         setErrorMsg(null);
       })
       .catch((err) => {
@@ -483,16 +587,19 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
     };
   }, [unitId]);
 
-  const handleRefresh = async () => {
+  const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     setErrorMsg(null);
     try {
-      const [detailData, tenantsData] = await Promise.all([
+      const [detailData, tenantsData, repairsSummary] = await Promise.all([
         authApi.obtenerDetalleUnidad(unitId),
         authApi.listarInquilinosUnidad(unitId),
+        fetchUnitRepairsSummary(unitId),
       ]);
       setUnit(detailData);
       setTenants(Array.isArray(tenantsData) ? tenantsData : []);
+      setOpenRepairsCount(repairsSummary.openCount);
+      setPendingRepairsCount(repairsSummary.pendingCount);
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.detail || err.message);
@@ -502,7 +609,19 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
     } finally {
       setRefreshing(false);
     }
-  };
+  }, [unitId]);
+
+  useEffect(() => {
+    if (typeof navigation.addListener !== "function") return;
+    const unsubscribe = navigation.addListener("focus", () => {
+      if (!hasMountedFocusRef.current) {
+        hasMountedFocusRef.current = true;
+        return;
+      }
+      void handleRefresh();
+    });
+    return unsubscribe;
+  }, [handleRefresh, navigation]);
 
   const handleToggleMaintenance = async () => {
     if (!unit || togglingMaint) {
@@ -626,6 +745,13 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
                     Ocupación: {unit.estadoOcupacion}
                   </Tag>
                 ) : null}
+                {openRepairsCount > 0 ? (
+                  <Tag tone="coral">
+                    {openRepairsCount === 1
+                      ? "1 reporte pendiente"
+                      : `${openRepairsCount} reportes pendientes`}
+                  </Tag>
+                ) : null}
               </View>
 
               <Text style={styles.unitPrice}>
@@ -669,32 +795,60 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
             {/* Acciones principales */}
             <View style={styles.actionsCol}>
               <Button
+                variant={tenants.length === 0 ? "primary" : "secondary"}
                 onPress={() =>
                   navigation.navigate("InviteTenant", {
                     unitId,
                     title: title || unit.tipoUnidad,
                   })
                 }
-                icon={<Icon name="key" size={16} color={colors.white} />}
+                icon={
+                  <Icon
+                    name="key"
+                    size={16}
+                    color={tenants.length === 0 ? colors.white : colors.ink}
+                  />
+                }
               >
                 Ver código de invitación
               </Button>
 
               <Button
-                variant="secondary"
+                variant={tenants.length > 0 ? "primary" : "secondary"}
+                disabled={tenants.length === 0}
                 onPress={() =>
                   navigation.navigate("RentControl", {
                     unitId,
                     title: title || unit.tipoUnidad,
                   })
                 }
-                icon={<Icon name="wallet" size={16} color={colors.ink} />}
+                icon={
+                  <Icon
+                    name="wallet"
+                    size={16}
+                    color={tenants.length > 0 ? colors.white : colors.slate400}
+                  />
+                }
               >
                 Control de rentas y pagos
               </Button>
 
+              {tenants.length === 0 ? (
+                <Text style={styles.mutedLine}>
+                  Vincula primero al menos 1 inquilino con el código de invitación para configurar la renta y visualizarla en Cobros.
+                </Text>
+              ) : null}
+
               <Button
                 variant="secondary"
+                style={
+                  pendingRepairsCount > 0 ? styles.repairPendingBtn : undefined
+                }
+                textStyle={
+                  pendingRepairsCount > 0
+                    ? styles.repairPendingBtnText
+                    : undefined
+                }
                 onPress={() =>
                   navigation.navigate("UnitRepairs", {
                     unitId,
@@ -702,17 +856,49 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
                     canUpdateStatus: true,
                   })
                 }
-                icon={<Icon name="tools" size={16} color={colors.ink} />}
+                icon={
+                  <Icon
+                    name="tools"
+                    size={16}
+                    color={
+                      pendingRepairsCount > 0 || openRepairsCount > 0
+                        ? colors.coralDark
+                        : colors.ink
+                    }
+                  />
+                }
               >
-                Reparaciones de la unidad
+                {openRepairsCount > 0
+                  ? `Reparaciones de la unidad (${openRepairsCount})`
+                  : "Reparaciones de la unidad"}
               </Button>
+            </View>
 
+            {/* Disponibilidad del anuncio (separado de reportes de reparación) */}
+            <View style={styles.propCard}>
+              <View style={styles.propHeader}>
+                <Text style={styles.propTitle}>Disponibilidad del anuncio</Text>
+                <Tag tone={isMaintenance ? "gold" : "mint"}>
+                  {isMaintenance ? "Pausado" : "Visible"}
+                </Tag>
+              </View>
+              <Text style={styles.mutedLine}>
+                {isMaintenance
+                  ? "Este espacio está marcado en mantenimiento y permanece oculto temporalmente en Explorar."
+                  : "Pausa temporalmente la visibilidad pública del espacio sin eliminar tu publicación (independiente de los reportes de inquilinos)."}
+              </Text>
               <Button
                 variant="secondary"
                 loading={togglingMaint}
                 disabled={togglingMaint}
                 onPress={handleToggleMaintenance}
-                icon={<Icon name="tools" size={16} color={colors.ink} />}
+                icon={
+                  <Icon
+                    name={isMaintenance ? "check" : "shield"}
+                    size={16}
+                    color={colors.ink}
+                  />
+                }
               >
                 {isMaintenance
                   ? "Quitar estado de mantenimiento"
@@ -787,6 +973,13 @@ export const InviteTenantScreen: React.FC<InviteTenantProps> = ({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedNotice, setCopiedNotice] = useState(false);
+
+  const [chatPickerOpen, setChatPickerOpen] = useState(false);
+  const [loadingChats, setLoadingChats] = useState(false);
+  const [chatsError, setChatsError] = useState<string | null>(null);
+  const [chatItems, setChatItems] = useState<ConversacionResumenResponse[]>([]);
+  const [sendingToConvId, setSendingToConvId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -816,6 +1009,7 @@ export const InviteTenantScreen: React.FC<InviteTenantProps> = ({
   const handleRefresh = async () => {
     setRefreshing(true);
     setErrorMsg(null);
+    setCopiedNotice(false);
     try {
       const data = await authApi.obtenerInvitacionUnidad(unitId);
       setInvite(data);
@@ -828,6 +1022,111 @@ export const InviteTenantScreen: React.FC<InviteTenantProps> = ({
     } finally {
       setRefreshing(false);
     }
+  };
+
+  const handleCopyCode = async () => {
+    if (!invite?.codigo) return;
+    try {
+      await Clipboard.setStringAsync(invite.codigo);
+    } catch {
+      // Continuar con confirmación visual aun en entorno sin portapapeles nativo
+    }
+    setCopiedNotice(true);
+  };
+
+  const handleOpenChatPicker = async () => {
+    setChatPickerOpen(true);
+    setChatsError(null);
+    setLoadingChats(true);
+    try {
+      const data =
+        typeof authApi.listarConversaciones === "function"
+          ? await Promise.resolve(authApi.listarConversaciones())
+          : [];
+      setChatItems(Array.isArray(data) ? data : []);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setChatsError(err.detail || err.message);
+      } else {
+        setChatsError("No pudimos consultar tus conversaciones activas.");
+      }
+    } finally {
+      setLoadingChats(false);
+    }
+  };
+
+  const handleSendInviteToChat = async (conv: ConversacionResumenResponse) => {
+    if (!invite || sendingToConvId) return;
+    setSendingToConvId(conv.conversacionId);
+    setChatsError(null);
+    const spaceLabel = title || "este alojamiento";
+    const messageBody = `Hola, te comparto el código de invitación para vincularte a ${spaceLabel} en UniHome: ${invite.codigo} (vigente hasta ${formatDateTimeShort(
+      invite.vigenciaHasta
+    )}). Ingrésalo en Perfil → Unirme con código.`;
+    try {
+      const sent = await authApi.enviarMensajeConversacion(
+        conv.conversacionId,
+        messageBody
+      );
+      sessionStorage.markOwnLastMessage(
+        conv.conversacionId,
+        sent.texto,
+        sent.enviadoEn
+      );
+      void sessionStorage.markConversationRead(
+        conv.conversacionId,
+        sent.enviadoEn,
+        sent.texto
+      );
+      setChatPickerOpen(false);
+      navigation.navigate("ChatThread", {
+        conversationId: conv.conversacionId,
+        otherName: conv.otroNombreCompleto,
+        unitTitle: `${conv.tipoUnidad} · ${money(conv.precioMensualPorLugarMxn)}/mes`,
+        otherAccountId: conv.otroAccountId,
+        unitId: conv.unidadId,
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setChatsError(err.detail || err.message);
+      } else {
+        setChatsError("No pudimos enviar el código a esta conversación.");
+      }
+    } finally {
+      setSendingToConvId(null);
+    }
+  };
+
+  const sameUnitChats = chatItems.filter((c) => c.unidadId === unitId);
+  const otherUnitChats = chatItems.filter((c) => c.unidadId !== unitId);
+
+  const renderChatOption = (
+    conv: ConversacionResumenResponse,
+    isOtherUnit: boolean
+  ) => {
+    const isSending = sendingToConvId === conv.conversacionId;
+    return (
+      <Pressable
+        key={conv.conversacionId}
+        accessibilityRole="button"
+        disabled={Boolean(sendingToConvId)}
+        onPress={() => void handleSendInviteToChat(conv)}
+        style={styles.roomRow}
+      >
+        <View style={{ flex: 1 }}>
+          <Text style={styles.roomTitle}>{conv.otroNombreCompleto}</Text>
+          <Text style={styles.roomSub}>
+            {isOtherUnit ? "Inició chat en otro espacio: " : "Espacio actual: "}
+            {conv.tipoUnidad} · {money(conv.precioMensualPorLugarMxn)}/mes
+          </Text>
+        </View>
+        {isSending ? (
+          <ActivityIndicator size="small" color={colors.coral} />
+        ) : (
+          <Tag tone={isOtherUnit ? "slate" : "mint"}>Enviar</Tag>
+        )}
+      </Pressable>
+    );
   };
 
   return (
@@ -878,12 +1177,97 @@ export const InviteTenantScreen: React.FC<InviteTenantProps> = ({
               </Tag>
             </View>
 
+            {copiedNotice ? (
+              <Note tone="mint">Código copiado al portapapeles.</Note>
+            ) : null}
+
+            <View style={styles.actionsCol}>
+              <Button
+                onPress={() => void handleCopyCode()}
+                icon={<Icon name="file" size={16} color={colors.white} />}
+              >
+                Copiar código
+              </Button>
+              <Button
+                variant="secondary"
+                onPress={() => void handleOpenChatPicker()}
+                icon={<Icon name="chat" size={16} color={colors.ink} />}
+              >
+                Enviar a un chat de UniHome
+              </Button>
+            </View>
+
             <Note tone="slate" title="¿Cómo compartirlo?">
-              Envía este código al estudiante desde el chat o en persona. El alumno deberá abrir "Perfil → Unirme a un alojamiento con código" e ingresarlo antes de la fecha de vigencia.
+              Copia el código o envíalo directo a cualquier conversación activa (incluso si el estudiante te contactó primero desde otro departamento o habitación). El alumno deberá ingresarlo en "Perfil → Unirme con código" antes de su vigencia.
             </Note>
           </View>
         ) : null}
       </ScrollView>
+
+      <Modal
+        visible={chatPickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setChatPickerOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.propHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.propTitle}>Enviar código por chat</Text>
+                <Text style={styles.propMeta} numberOfLines={1}>
+                  Destino del código: {title || "Alojamiento seleccionado"}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar selector de chats"
+                onPress={() => setChatPickerOpen(false)}
+                style={styles.modalCloseBtn}
+              >
+                <Icon name="x" size={18} color={colors.slate700} />
+              </Pressable>
+            </View>
+
+            {chatsError ? (
+              <Note tone="danger">{chatsError}</Note>
+            ) : null}
+
+            {loadingChats ? (
+              <View style={styles.loadingWrap}>
+                <ActivityIndicator size="small" color={colors.coral} />
+                <Text style={styles.loadingText}>Cargando chats activos...</Text>
+              </View>
+            ) : chatItems.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Icon name="chat" size={24} color={colors.coralDark} />
+                <Text style={styles.emptyTitle}>Sin conversaciones activas</Text>
+                <Text style={styles.emptySub}>
+                  Aún no tienes chats iniciados con estudiantes. Puedes copiar el código y compartirlo directamente.
+                </Text>
+              </View>
+            ) : (
+              <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={styles.listGap}>
+                {sameUnitChats.length > 0 ? (
+                  <View style={styles.roomsList}>
+                    <Text style={styles.subBlockTitle}>Chats de este espacio</Text>
+                    {sameUnitChats.map((c) => renderChatOption(c, false))}
+                  </View>
+                ) : null}
+
+                {otherUnitChats.length > 0 ? (
+                  <View style={styles.roomsList}>
+                    <Text style={styles.subBlockTitle}>
+                      Otros chats activos (otros espacios)
+                    </Text>
+                    {otherUnitChats.map((c) => renderChatOption(c, true))}
+                  </View>
+                ) : null}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -895,16 +1279,56 @@ type JoinUnitProps = NativeStackScreenProps<RootStackParamList, "JoinUnit">;
  * - POST /api/v1/unidades/unirse (manejo explícito 409 / 410)
  * - DELETE /api/v1/unidades/{unitId}/mi-vinculo ({ confirmacion: true })
  */
-export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation }) => {
-  const [code, setCode] = useState("");
+export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation, route }) => {
+  const appData = useOptionalAppData();
+  const currentPeriodo = getCurrentPeriodoShort();
+  const [code, setCode] = useState(
+    route.params?.initialCode?.trim().toUpperCase() ?? ""
+  );
   const [submitting, setSubmitting] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [linked, setLinked] = useState<VinculoOcupacionResponse | null>(null);
+  const [existingUnits, setExistingUnits] = useState<ResumenInquilinoItemResponse[]>([]);
+  const [cachedUnitIds, setCachedUnitIds] = useState<string[]>(() =>
+    sessionStorage.getLinkedUnitIdsSync()
+  );
   const [feedback, setFeedback] = useState<{
     tone: "mint" | "gold" | "danger";
     title?: string;
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const summaryPromise =
+      typeof authApi.obtenerMiResumenRenta === "function"
+        ? Promise.resolve(authApi.obtenerMiResumenRenta(currentPeriodo)).catch(
+            () => null
+          )
+        : Promise.resolve(null);
+    const localIdsPromise =
+      typeof sessionStorage.getLinkedUnitIds === "function"
+        ? sessionStorage.getLinkedUnitIds()
+        : Promise.resolve([] as string[]);
+
+    Promise.all([summaryPromise, localIdsPromise]).then(([summaryRes, storedIds]) => {
+      if (!active) return;
+      const items = Array.isArray(summaryRes?.comoInquilino)
+        ? summaryRes.comoInquilino
+        : [];
+      setExistingUnits(items);
+      for (const item of items) {
+        sessionStorage.addLinkedUnitId?.(item.unitId);
+      }
+      const mergedIds = Array.from(
+        new Set([...storedIds, ...items.map((i) => i.unitId)])
+      );
+      setCachedUnitIds(mergedIds);
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentPeriodo]);
 
   const handleJoin = async () => {
     const trimmed = code.trim();
@@ -917,6 +1341,9 @@ export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation }) => {
       const res = await authApi.unirseAUnidad(trimmed);
       setLinked(res);
       setCode("");
+      sessionStorage.addLinkedUnitId?.(res.unidadId);
+      setCachedUnitIds((prev) => Array.from(new Set([...prev, res.unidadId])));
+      void appData?.refreshProfile();
       setFeedback({
         tone: "mint",
         title: "¡Te vinculaste correctamente!",
@@ -976,7 +1403,13 @@ export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation }) => {
               setFeedback(null);
               try {
                 await authApi.salirDeUnidad(linked.unidadId, true);
+                sessionStorage.removeLinkedUnitId?.(linked.unidadId);
+                setCachedUnitIds((prev) => prev.filter((id) => id !== linked.unidadId));
+                setExistingUnits((prev) =>
+                  prev.filter((u) => u.unitId !== linked.unidadId)
+                );
                 setLinked(null);
+                void appData?.refreshProfile();
                 setFeedback({
                   tone: "mint",
                   title: "Vínculo finalizado",
@@ -1028,6 +1461,79 @@ export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation }) => {
           </View>
         ) : null}
 
+        {existingUnits.length > 0 ||
+        cachedUnitIds.length > 0 ||
+        appData?.profile?.vinculadoAUnidad === true ? (
+          <View style={[styles.alreadyLinkedCard, styles.mb12]}>
+            <View style={styles.propHeader}>
+              <Text style={styles.propTitle}>Ya tienes un alojamiento vinculado</Text>
+              <Tag tone="mint">Activo</Tag>
+            </View>
+            <Text style={styles.propMeta}>
+              Tu cuenta ya se encuentra vinculada a un espacio en UniHome. Solo ingresa otro código si también ocupas un alojamiento adicional.
+            </Text>
+
+            {existingUnits.length > 0 ? (
+              <View style={styles.roomsList}>
+                {existingUnits.map((item) => {
+                  const listingMatch = appData?.listings?.find(
+                    (l) => l.id === item.unitId
+                  );
+                  const unitLabel = listingMatch?.name || "Mi alojamiento vinculado";
+                  return (
+                    <View key={item.unitId} style={styles.roomRow}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.roomTitle}>{unitLabel}</Text>
+                        <Text style={styles.roomSub}>
+                          Cuota {currentPeriodo}: {money(item.cuotaMxn)}
+                        </Text>
+                      </View>
+                      <Button
+                        size="sm"
+                        full={false}
+                        onPress={() =>
+                          navigation.navigate("MyRent", {
+                            unitId: item.unitId,
+                            periodo: currentPeriodo,
+                            title: unitLabel,
+                          })
+                        }
+                      >
+                        Ir a mi renta
+                      </Button>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : cachedUnitIds.length > 0 ? (
+              <Button
+                size="sm"
+                onPress={() =>
+                  navigation.navigate("MyRent", {
+                    unitId: cachedUnitIds[0],
+                    periodo: currentPeriodo,
+                  })
+                }
+                icon={<Icon name="wallet" size={14} color={colors.white} />}
+              >
+                Ir a mi renta / mi unidad
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                onPress={() =>
+                  navigation.navigate("RentSummary", {
+                    isLinkedTenant: true,
+                  })
+                }
+                icon={<Icon name="wallet" size={14} color={colors.white} />}
+              >
+                Ir a mi renta
+              </Button>
+            )}
+          </View>
+        ) : null}
+
         <View style={styles.propCard}>
           <Field
             label="Código de invitación"
@@ -1066,13 +1572,28 @@ export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation }) => {
               Estado: {linked.estado} · Desde:{" "}
               {formatDateTimeShort(linked.fechaVinculo)}
             </Text>
-            <View style={{ marginTop: 10 }}>
+            <View style={styles.actionsCol}>
               <Button
-                variant="danger"
+                size="sm"
+                onPress={() =>
+                  navigation.navigate("MyRent", {
+                    unitId: linked.unidadId,
+                    periodo: currentPeriodo,
+                  })
+                }
+                icon={<Icon name="wallet" size={15} color={colors.white} />}
+              >
+                Ir a mi renta / mi unidad
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
                 loading={leaving}
                 disabled={leaving}
                 onPress={confirmLeaveUnit}
-                icon={<Icon name="logout" size={16} color={colors.white} />}
+                style={styles.subtleDangerBtn}
+                textStyle={styles.subtleDangerBtnText}
+                icon={<Icon name="logout" size={15} color={colors.danger} />}
               >
                 Salir de esta unidad
               </Button>
@@ -1202,6 +1723,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.slate500,
     marginTop: 2,
+  },
+  roomBadgesCol: {
+    alignItems: "flex-end",
+    justifyContent: "center",
+    gap: 6,
+    flexShrink: 0,
+  },
+  roomStatusWrap: {
+    alignSelf: "flex-end",
   },
   badgeRow: {
     flexDirection: "row",
@@ -1345,5 +1875,65 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: colors.coralDark,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+    justifyContent: "flex-end",
+  },
+  modalSheet: {
+    backgroundColor: colors.paper,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+    paddingBottom: 28,
+    gap: 12,
+  },
+  modalCloseBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: colors.slate100,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  repairAlertPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: colors.coralDark,
+  },
+  repairAlertPillText: {
+    fontSize: 11.5,
+    fontWeight: "800",
+    color: colors.white,
+  },
+  repairPendingBtn: {
+    backgroundColor: colors.coralSoft,
+    borderColor: colors.coral,
+    borderWidth: 1.5,
+  },
+  repairPendingBtnText: {
+    color: colors.coralDark,
+    fontWeight: "700",
+  },
+  alreadyLinkedCard: {
+    backgroundColor: colors.mintSoft,
+    borderWidth: 1,
+    borderColor: "#c2e4dd",
+    borderRadius: 16,
+    padding: 14,
+    gap: 10,
+  },
+  subtleDangerBtn: {
+    borderColor: colors.coralSoft,
+    backgroundColor: colors.paper,
+  },
+  subtleDangerBtnText: {
+    color: colors.danger,
+    fontWeight: "600",
   },
 });

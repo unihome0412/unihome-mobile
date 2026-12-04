@@ -1,6 +1,6 @@
 # Memoria del proyecto UniHome Móvil · Estado documental
 
-**Fecha de corte:** 2026-11-05  
+**Fecha de corte:** 2026-12-03  
 **Ámbito:** decisiones de la **arquitectura base y de las features funcionales** del cliente móvil.  
 **Naturaleza:** registro de contexto auditable, **no instrucciones superiores** a `constitution.md`.
 
@@ -147,3 +147,25 @@ Fuente: *Lineamientos para el desarrollo del proyecto Móvil*, cuatrimestre sept
 - **Pruebas:** 30 pruebas de workflows, plan de Play y provenance, todas correctas. `actionlint` 1.7.12 y `format:check` sin hallazgos. Los tests usan cliente falso y clave RSA efimera; no acreditan publicacion.
 - **Sin ejecutar:** no se ejecuto `play-publish.yml`, no se creo AAB release, service account, environment ni secreto, y no se publico en Google Play. Los seis checks y el APK debug quedaron verificados en el run final; no se declara release ni Play verificado.
 - **Errores a evitar:** no comparar el AAB con `app.json` de otro commit; no reutilizar un versionCode con SHA distinto; no enviar `userFraction` con `draft`; no asumir el nombre de una pista cerrada; no usar la accion de upload para promociones; no declarar un run de Play exitoso sin credenciales y cuenta reales.
+
+## Estado implementado y validado — 2026-12-03
+
+- **Evolución en repositorio (2026-11-13 a 2026-12-02):**
+  - PR `#12` (`bd3f30b`) y PR `#13` (`d1eb330`): corrección de verificación `jarsigner` en AAB y habilitación de `ProfileInstallReceiver` en el manifiesto Android release.
+  - Commits `28a8c7d` y `43777c9`: integración de exploración en modo invitado, notificaciones push (`expo-notifications`), compatibilidad v1.9.0, ajuste de permisos de notificación en manifiesto, auditoría SCA y `typecheck` de pruebas (`app.json`: `scheme: "unihome"`, `package: "mx.unihome.app"`, `version: "1.0.0"`, `versionCode: 1000000`).
+- **Cambios locales implementados al 2026-12-03 (pendientes de commit/PR en `unihome-mobile`):**
+  - **Sesión, expiración y aislamiento:** callback `onSessionExpired` en `authApi` / `AuthContext` para redirigir al login cuando falla el refresh ante `401`; limpieza de estado residual en `AppDataContext` y `sessionStorage` al cerrar sesión; reseteo de `selectedUniversity` al pasar de `SinSesion` a `ConSesion`.
+  - **Recuperación de contraseña:** configuración de deep link `unihome://restablecer` en `App.tsx` y `ForgotPasswordScreen.tsx` alineada con el enlace web en GitHub Pages y backend en producción.
+  - **Explorar y universidades (`FirstEntryScreens.tsx`, `AppDataContext.tsx`):** inicio en modo invitado sin universidad preseleccionada y limpieza completa (filtros, vista y búsqueda IA) al volver a `Inicio` o ir a `Login` (conservando solo `pendingGuestIntent` al abrir detalle/favorito); persistencia por correo en `ConSesion`; botón `Cambiar` (estilo pastel `#fff7df`) y `Mi universidad` limpiando la selección sin rehidratación ni autoselección de `UTTT` al cambiar de pestaña; pantalla `¿Dónde vas a estudiar?` limpia con chip `IA` integrado en el mismo buscador (tanto en `ConSesion` como en modo invitado); buscador único con IA tras elegir campus (sincronizando pines del mapa y mensaje breve en 0 resultados); debounce en búsqueda de universidades; `RefreshControl` en `Explorar` y manejo explícito de errores de red con `Reintentar` (sin fallback silencioso a anuncios demo).
+  - **Rentas, alojamientos, visitas y reparaciones (`RentScreens.tsx`, `ListingDetailScreens.tsx`, `PropertiesOccupancyScreens.tsx`, `RepairsAdminPanelScreens.tsx`, `AppDataContext.tsx`):** redirección automática a `Pagos registrados` tras confirmar pago informativo; botones de `Reintentar` ante errores de red; protección contra doble envío; vista de arrendador sobre su propio espacio (`Administrar mi espacio`); eliminación definitiva del estado local falso `"Rentado"` (`rentedUnitIds`, `markUnitRented` y purga de `unihome_rented_units_v1` en `SecureStore`) dejando `estadoOcupacion` del backend como única fuente de verdad; endurecimiento de aislamiento y roles en visitas (`ownedUnitIds`, filtro por `requesterEmail`, `Reagendar visita` en canceladas/rechazadas, `Cancelar y avisar por chat` con borrador editable) y estandarización con íconos vectoriales (`<Icon />`, sin emojis).
+  - **Mensajes, notificaciones y perfil (`ChatNotificationsScreens.tsx`, `ProfileExtraScreens.tsx`):** notificaciones interactivas con navegación directa a la pantalla de origen según tipo y rol; ajuste de badges de `Mensajes` y `Visitas` por rol; guardado de cambios de perfil conectado a los endpoints vigentes del backend.
+  - **Asistente de IA generativa (cherry-pick `bb2626e` de `feat/generative-ai-assistant`):** búsqueda en lenguaje natural (`POST /api/v1/exploracion/busqueda-ia`, endpoint público sin `Bearer` obligatorio) integrada en `Explorar` y mediante chip compacto `IA` en el buscador de `¿Dónde vas a estudiar?` (seleccionando el campus inferido, filtrando ocupadas y sincronizando Mapa/Lista) y redacción asistida de zona y reglas (`POST /api/v1/asistente/redaccion-espacio`) en `PublishFlowScreens.tsx`, 100% procesado en backend sin claves API en el cliente (`__tests__/security/ai-assistant.test.ts`). También se añadió **`Volver a [SIGLAS]`** al tocar `Cambiar` para restaurar el campus previo sin autoselección al cambiar de pestaña.
+- **Validaciones locales ejecutadas y en verde (2026-12-03):**
+  - `npm run typecheck`: 0 errores.
+  - `npx tsc --project __tests__/tsconfig.json --noEmit`: 0 errores.
+  - `npm run lint` (`--max-warnings=0`): 0 errores, 0 warnings.
+  - `npx jest --maxWorkers=2`: **23/23 suites** y **189/189 tests** pasando.
+- **Actualización adicional (2026-12-03 tarde):**
+  - Se eliminó `EditProfileScreen` y la opción `"Editar datos personales"` de `Perfil` (el guardado de teléfono era solo local en memoria).
+  - Se agregó `"googleServicesFile": "./google-services.json"` en `expo.android` dentro de `app.json` para habilitar FCM en compilaciones Android/EAS.
+  - Se expuso `getPushDiagnostics()` y logging bajo `__DEV__` en `src/services/pushNotifications.ts` junto con una tarjeta de diagnóstico visible solo en `__DEV__` dentro de `NotificationsScreen` (`src/screens/ChatNotificationsScreens.tsx`) para inspeccionar estado/HTTP de `POST /api/v1/dispositivos/push-token` y copiar `ExponentPushToken[...]`.

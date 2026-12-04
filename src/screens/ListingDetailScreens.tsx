@@ -15,7 +15,6 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { ListingCard } from "../components/ListingCard";
 import {
   Button,
-  Choice,
   Field,
   Icon,
   inputStyle,
@@ -24,6 +23,12 @@ import {
   Tag,
 } from "../components/ui";
 import { useAppData } from "../context/AppDataContext";
+import {
+  buildUpcomingVisitDates,
+  isVisitDateTimePast,
+  VISIT_AFTERNOON_SLOTS,
+  VISIT_MORNING_SLOTS,
+} from "../utils/visitSchedule";
 import { useAuth } from "../context/AuthContext";
 import {
   formatDateEs,
@@ -54,8 +59,15 @@ type ListingDetailProps = NativeStackScreenProps<RootStackParamList, "ListingDet
 
 export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, route }) => {
   const { unitId, universityName, initialNotice } = route.params;
-  const { selectedUniversity } = useAuth();
-  const { listings, favoriteIds, toggleFavorite, visitRequests } = useAppData();
+  const { selectedUniversity, userEmail } = useAuth();
+  const {
+    listings,
+    favoriteIds,
+    toggleFavorite,
+    visitRequests,
+    profile,
+    myMapPin,
+  } = useAppData();
 
   const fallbackListing =
     listings.find((item) => item.id === unitId) ?? listings[0];
@@ -65,10 +77,41 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [notice, setNotice] = useState<string | null>(initialNotice ?? null);
   const [startingChat, setStartingChat] = useState(false);
+  const [isOwnUnit, setIsOwnUnit] = useState(() => myMapPin?.id === unitId);
   const [chatNotice, setChatNotice] = useState<{
     tone: "gold" | "danger";
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    const isLandlordAccount =
+      profile?.etiquetaCuenta === "ConEspaciosPublicados" ||
+      profile?.etiquetaCuenta === "PublicacionEnRevision" ||
+      profile?.estadoPrimeraPublicacion === "Aprobada" ||
+      profile?.estadoPrimeraPublicacion === "EnRevision";
+    if (
+      !isLandlordAccount ||
+      !UUID_REGEX.test(unitId) ||
+      typeof authApi.listarMisPropiedades !== "function"
+    ) {
+      return;
+    }
+    let active = true;
+    Promise.resolve(authApi.listarMisPropiedades())
+      .then((propsList) => {
+        if (!active || !Array.isArray(propsList)) return;
+        const owns = propsList.some((p) =>
+          p.habitaciones.some((h) => h.id === unitId)
+        );
+        if (owns) {
+          setIsOwnUnit(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [profile?.estadoPrimeraPublicacion, profile?.etiquetaCuenta, unitId]);
 
   useEffect(() => {
     let active = true;
@@ -127,12 +170,21 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
   }
 
   const listing = serverListing ?? fallbackListing;
+  const isUnitRented = listing.status === "Ocupada";
+  const effectiveStatus = isUnitRented ? "Ocupada" : listing.status;
   const isFav = favoriteIds.includes(listing.id);
   const uniLabel =
     universityName ||
     selectedUniversity?.siglas ||
     "tu universidad";
-  const matchingVisits = visitRequests.filter((v) => v.id === listing.id);
+  const normalizedUserEmail = (userEmail ?? "").trim().toLowerCase();
+  const matchingVisits = visitRequests.filter(
+    (v) =>
+      v.id === listing.id &&
+      Boolean(v.requesterEmail) &&
+      Boolean(normalizedUserEmail) &&
+      v.requesterEmail!.trim().toLowerCase() === normalizedUserEmail
+  );
   const latestVisit = matchingVisits.at(-1);
   const gallery = listing.gallery.length > 0 ? listing.gallery : [listing.photo];
   const slideWidth = Math.max(260, Dimensions.get("window").width - 44);
@@ -169,6 +221,7 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
         otherName: conv.otroNombreCompleto || listing.landlord,
         unitTitle: listing.name,
         otherAccountId: conv.otroAccountId,
+        unitId: conv.unidadId,
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -259,8 +312,16 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
               <Text style={styles.priceBig}>{money(listing.price)}</Text>
               <Text style={styles.priceMonth}> / mes</Text>
             </View>
-            <Tag tone={listing.status === "En revisión" ? "gold" : "mint"}>
-              {listing.status}
+            <Tag
+              tone={
+                isUnitRented
+                  ? "coral"
+                  : effectiveStatus === "En revisión"
+                    ? "gold"
+                    : "mint"
+              }
+            >
+              {effectiveStatus}
             </Tag>
           </View>
           <Text style={styles.distanceSub}>
@@ -290,10 +351,36 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
           </View>
         </View>
 
-        {latestVisit ? (
+        {/* Estado de visita solicitada (solo visible para estudiantes interesados) */}
+        {latestVisit && !isOwnUnit ? (
           <View style={styles.mb12}>
-            <Note tone="mint" title="Visita solicitada">
-              {latestVisit.day} · {latestVisit.time}. {listing.landlord} te confirmará la cita.
+            <Note
+              tone={
+                latestVisit.status === "Confirmada"
+                  ? "mint"
+                  : latestVisit.status === "Rechazada" ||
+                      latestVisit.status === "Cancelada"
+                    ? "coral"
+                    : "gold"
+              }
+              title={
+                latestVisit.status === "Confirmada"
+                  ? "Visita confirmada"
+                  : latestVisit.status === "Rechazada"
+                    ? "Horario no disponible"
+                    : latestVisit.status === "Cancelada"
+                      ? "Visita cancelada"
+                      : "Visita solicitada"
+              }
+            >
+              {latestVisit.day} · {latestVisit.time}.{" "}
+              {latestVisit.status === "Confirmada"
+                ? `${listing.landlord} confirmó tu cita.`
+                : latestVisit.status === "Rechazada"
+                  ? `${listing.landlord} indicó que ese horario no está disponible.`
+                  : latestVisit.status === "Cancelada"
+                    ? `${latestVisit.cancelReason ? `Motivo: ${latestVisit.cancelReason}. ` : ""}Puedes reagendar otro horario en Mensajes → Visitas.`
+                    : `${listing.landlord} te confirmará la cita.`}
             </Note>
           </View>
         ) : null}
@@ -448,12 +535,36 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
           </View>
         ) : null}
 
-        {/* Barra de acciones (exclusiva para usuarios/estudiantes, oculta para Admin) */}
+        {/* Barra de acciones */}
         {!isAdminToken(sessionStorage.getAccessToken()) ? (
+          isOwnUnit ? (
+            <View style={styles.actionsSection}>
+              <Note tone="mint" title="Tu espacio publicado">
+                Estás viendo la ficha pública de tu propiedad. Administra código de invitación, inquilinos, rentas y reparaciones desde tu panel.
+              </Note>
+              <Button
+                onPress={() =>
+                  navigation.navigate("UnitManagement", {
+                    unitId: listing.id,
+                    title: listing.name,
+                  })
+                }
+                icon={<Icon name="sliders" size={16} color={colors.white} />}
+              >
+                Administrar mi espacio
+              </Button>
+            </View>
+          ) : (
         <View style={styles.actionsSection}>
+          {isUnitRented ? (
+            <Note tone="coral" title="Espacio ya rentado">
+              Este alojamiento ya fue marcado como ocupado y no acepta nuevas solicitudes de visita.
+            </Note>
+          ) : null}
           <View style={styles.actionRow}>
             <View style={{ flex: 1 }}>
               <Button
+                disabled={isUnitRented}
                 onPress={() =>
                   navigation.navigate("ScheduleVisit", {
                     unitId: listing.id,
@@ -463,7 +574,7 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
                 }
                 icon={<Icon name="calendar" size={16} color="#ffffff" />}
               >
-                Agendar visita
+                {isUnitRented ? "Ya rentado" : "Agendar visita"}
               </Button>
             </View>
             <Pressable
@@ -513,6 +624,7 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
             <Text style={styles.reportText}>Reportar este anuncio</Text>
           </Pressable>
         </View>
+          )
         ) : null}
       </ScrollView>
     </View>
@@ -639,33 +751,139 @@ export const FavoritesScreen: React.FC<FavoritesProps> = ({ navigation }) => (
  */
 type ScheduleVisitProps = NativeStackScreenProps<RootStackParamList, "ScheduleVisit">;
 
-const VISIT_DAYS = ["Lun 16 nov", "Mar 17 nov", "Mié 18 nov", "Jue 19 nov", "Vie 20 nov", "Sáb 21 nov"];
-const VISIT_SLOTS = ["Mañana (9:00–12:00)", "Tarde (12:00–17:00)", "Noche (17:00–20:00)"];
+const DEFAULT_MORNING_SLOTS = ["09:00", "10:00", "11:00"];
+const DEFAULT_AFTERNOON_SLOTS = [
+  "12:00",
+  "13:00",
+  "14:00",
+  "15:00",
+  "16:00",
+  "17:00",
+  "18:00",
+];
 
 export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, route }) => {
-  const { unitId, unitName, landlordName } = route.params;
-  const { addVisitRequest } = useAppData();
+  const { unitId, unitName, landlordName, isReschedule } = route.params;
+  const { userEmail } = useAuth();
+  const {
+    addVisitRequest,
+    isVisitSlotOccupied,
+    landlordVisitSchedule,
+    profile,
+  } = useAppData();
 
-  const [day, setDay] = useState(VISIT_DAYS[0]);
-  const [slot, setSlot] = useState(VISIT_SLOTS[0]);
+  const upcomingDates = buildUpcomingVisitDates(landlordVisitSchedule, 7);
+  const availableDates = upcomingDates.filter((d) => d.slots.length > 0);
+
+  const [selectedFechaIso, setSelectedFechaIso] = useState(
+    availableDates[0]?.fechaIso ?? ""
+  );
+  const activeDateObj =
+    availableDates.find((d) => d.fechaIso === selectedFechaIso) ?? availableDates[0];
+
+  const activeDaySlots = activeDateObj?.slots ?? [];
+  const morningSlots = (VISIT_MORNING_SLOTS ?? DEFAULT_MORNING_SLOTS).filter((s) =>
+    activeDaySlots.includes(s)
+  );
+  const afternoonSlots = (VISIT_AFTERNOON_SLOTS ?? DEFAULT_AFTERNOON_SLOTS).filter((s) =>
+    activeDaySlots.includes(s)
+  );
+  const allEnabledSlots = [...morningSlots, ...afternoonSlots];
+
+  const visitsPaused =
+    availableDates.length === 0 ||
+    allEnabledSlots.length === 0;
+
+  const [slot, setSlot] = useState(() => {
+    const firstDate = availableDates[0]?.fechaIso ?? "";
+    const firstSlots = availableDates[0]?.slots ?? [];
+    const firstFree = firstSlots.find(
+      (s) => !isVisitSlotOccupied(unitId, firstDate, s)
+    );
+    return firstFree ?? firstSlots[0] ?? "";
+  });
   const [note, setNote] = useState("");
+  const [conflictError, setConflictError] = useState<string | null>(null);
 
   const handleSubmit = () => {
-    addVisitRequest({
+    if (visitsPaused || !activeDateObj || !slot) return;
+    if (isVisitDateTimePast(activeDateObj.fechaIso, slot)) {
+      setConflictError("Ese horario ya pasó. Por favor elige una fecha y hora futuras.");
+      return;
+    }
+    setConflictError(null);
+    const res = addVisitRequest({
       id: unitId,
       unitName,
       landlord: landlordName,
-      day,
+      requesterName: profile?.nombreCompleto || userEmail || "Estudiante UniHome",
+      requesterEmail: userEmail?.trim().toLowerCase() || undefined,
+      day: activeDateObj.label,
+      fechaIso: activeDateObj.fechaIso,
       time: slot,
       note: note.trim() || undefined,
+      status: "Pendiente",
     });
-    navigation.goBack();
+    if (!res.ok) {
+      setConflictError(
+        res.error || "Ese horario ya está ocupado. Por favor elige otro turno."
+      );
+      return;
+    }
+    navigation.navigate("FirstEntry", {
+      initialTab: "Mensajes",
+      initialSegment: "visitas",
+    });
+  };
+
+  const renderSlotGroup = (title: string, slotsList: string[]) => {
+    if (slotsList.length === 0) return null;
+    return (
+      <View style={{ marginBottom: 10 }}>
+        <Text style={styles.cellHint}>{title}</Text>
+        <View style={styles.slotGrid}>
+          {slotsList.map((s) => {
+            const occupied = activeDateObj
+              ? isVisitSlotOccupied(unitId, activeDateObj.fechaIso, s)
+              : false;
+            const selected = slot === s && !occupied;
+            return (
+              <Pressable
+                key={s}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: occupied, selected }}
+                disabled={occupied}
+                onPress={() => {
+                  setConflictError(null);
+                  setSlot(s);
+                }}
+                style={[
+                  styles.slotBtn,
+                  selected ? styles.slotBtnSelected : null,
+                  occupied ? styles.slotBtnDisabled : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.slotBtnText,
+                    selected ? styles.slotBtnTextSelected : null,
+                    occupied ? styles.slotBtnTextDisabled : null,
+                  ]}
+                >
+                  {occupied ? `${s} · Ocupado` : s}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    );
   };
 
   return (
     <View style={styles.screen}>
       <PageHeader
-        title="Agendar visita"
+        title={isReschedule ? "Reagendar visita" : "Agendar visita"}
         subtitle={unitName}
         onBack={() => navigation.goBack()}
       />
@@ -675,17 +893,66 @@ export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, 
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.mb14}>
-          <Note tone="mint">
-            Elige un día y horario preferido. {landlordName} confirmará tu cita en cuanto revise la solicitud.
+          <Note tone={visitsPaused ? "coral" : "mint"}>
+            {visitsPaused
+              ? "Este alojamiento ya fue rentado o no tiene horarios de visita disponibles."
+              : `Elige un día y turno de 1 hora habilitado por ${landlordName}. Tu cita quedará "Por confirmar".`}
           </Note>
         </View>
 
-        <Field label="Día preferido">
-          <Choice options={VISIT_DAYS} value={day} onChange={setDay} />
-        </Field>
+        {conflictError ? (
+          <View style={styles.mb12}>
+            <Note tone="danger" title="Horario no disponible">
+              {conflictError}
+            </Note>
+          </View>
+        ) : null}
 
-        <Field label="Horario">
-          <Choice options={VISIT_SLOTS} value={slot} onChange={setSlot} />
+        {upcomingDates.length > 0 ? (
+          <Field label="Día disponible">
+            <View style={styles.slotGrid}>
+              {upcomingDates.map((d) => {
+                const disabledDay = d.slots.length === 0;
+                const selectedDay = activeDateObj?.fechaIso === d.fechaIso && !disabledDay;
+                return (
+                  <Pressable
+                    key={d.fechaIso}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: disabledDay, selected: selectedDay }}
+                    disabled={disabledDay}
+                    onPress={() => {
+                      setConflictError(null);
+                      setSelectedFechaIso(d.fechaIso);
+                      const nextFree = d.slots.find(
+                        (s) => !isVisitSlotOccupied(unitId, d.fechaIso, s)
+                      );
+                      setSlot(nextFree ?? d.slots[0] ?? "");
+                    }}
+                    style={[
+                      styles.slotBtn,
+                      selectedDay ? styles.slotBtnSelected : null,
+                      disabledDay ? styles.slotBtnDisabled : null,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.slotBtnText,
+                        selectedDay ? styles.slotBtnTextSelected : null,
+                        disabledDay ? styles.slotBtnTextDisabled : null,
+                      ]}
+                    >
+                      {disabledDay ? `${d.label} · Sin cupo` : d.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </Field>
+        ) : null}
+
+        <Field label="Horario habilitado (turnos de 1 hora)">
+          {renderSlotGroup("Mañana (09:00–12:00)", morningSlots)}
+          {renderSlotGroup("Tarde (12:00–19:00)", afternoonSlots)}
         </Field>
 
         <Field
@@ -705,6 +972,11 @@ export const ScheduleVisitScreen: React.FC<ScheduleVisitProps> = ({ navigation, 
         </Field>
 
         <Button
+          disabled={
+            visitsPaused ||
+            !slot ||
+            (activeDateObj ? isVisitSlotOccupied(unitId, activeDateObj.fechaIso, slot) : false)
+          }
           onPress={handleSubmit}
           icon={<Icon name="calendar" size={16} color="#ffffff" />}
         >
@@ -1239,5 +1511,41 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     color: colors.coralDeep,
     marginTop: 2,
+  },
+  slotGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 6,
+  },
+  slotBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+  },
+  slotBtnSelected: {
+    borderColor: colors.coralDark,
+    backgroundColor: colors.coralSoft,
+  },
+  slotBtnDisabled: {
+    borderColor: colors.line,
+    backgroundColor: colors.soft,
+    opacity: 0.65,
+  },
+  slotBtnText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: colors.ink,
+  },
+  slotBtnTextSelected: {
+    color: colors.coralDark,
+    fontWeight: "700",
+  },
+  slotBtnTextDisabled: {
+    color: colors.slate500,
+    textDecorationLine: "line-through",
   },
 });

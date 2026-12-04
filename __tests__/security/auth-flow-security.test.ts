@@ -1,4 +1,9 @@
-import { authApi, ApiClientError, refreshSessionSingleFlight } from "../../src/services/authApi";
+import {
+  authApi,
+  ApiClientError,
+  refreshSessionSingleFlight,
+  registerSessionExpiredHandler,
+} from "../../src/services/authApi";
 import { sessionStorage } from "../../src/services/sessionStorage";
 
 jest.mock("../../src/services/sessionStorage", () => {
@@ -214,5 +219,36 @@ describe("Seguridad en Flujos de Autenticación (ST-F01-001, ST-F01-002, ST-F02-
     expect(sessionStorage.setRefreshToken).toHaveBeenCalledWith(
       "new-refresh-token-rotado"
     );
+  });
+
+  test("ST-F02-005: Al fallar el refresh tras 401 en ruta protegida, limpia sesión y dispara onSessionExpired", async () => {
+    (sessionStorage.getAccessToken as jest.Mock).mockReturnValue("expired-access");
+    (sessionStorage.getExpiresAt as jest.Mock).mockReturnValue("2099-01-01T00:00:00Z");
+
+    const onExpired = jest.fn();
+    registerSessionExpiredHandler(onExpired);
+
+    global.fetch = jest
+      .fn()
+      // 1a llamada protegida: 401
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        headers: { get: () => null },
+        json: async () => ({ status: 401 }),
+      } as unknown as Response)
+      // refreshSessionSingleFlight: 401
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        headers: { get: () => null },
+        json: async () => ({ status: 401 }),
+      } as unknown as Response);
+
+    await expect(authApi.obtenerMiPerfil()).rejects.toThrow();
+    expect(sessionStorage.clearSession).toHaveBeenCalled();
+    expect(onExpired).toHaveBeenCalledTimes(1);
+
+    registerSessionExpiredHandler(null);
   });
 });

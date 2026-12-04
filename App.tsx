@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { ActivityIndicator, StatusBar, StyleSheet, Text, View } from "react-native";
 import {
   createNavigationContainerRef,
+  LinkingOptions,
   NavigationContainer,
 } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
@@ -25,6 +26,7 @@ import {
   FirstEntryScreen,
   LegalScreen,
   MyVerificationScreen,
+  VisitScheduleSettingsScreen,
 } from "./src/screens/FirstEntryScreens";
 import {
   FavoritesScreen,
@@ -45,7 +47,6 @@ import {
   AdminVerificationDetailScreen,
   AdminVerificationListScreen,
   ChangePasswordScreen,
-  EditProfileScreen,
   HelpSupportScreen,
   PreferencesScreen,
 } from "./src/screens/ProfileExtraScreens";
@@ -97,11 +98,13 @@ export type RootStackParamList = {
   ForgotPassword:
     | {
         initialEmail?: string;
+        token?: string;
       }
     | undefined;
   FirstEntry:
     | {
         initialTab?: "Explorar" | "Mensajes" | "Perfil";
+        initialSegment?: "chats" | "visitas";
       }
     | undefined;
   ListingDetail: {
@@ -114,6 +117,7 @@ export type RootStackParamList = {
     unitId: string;
     unitName: string;
     landlordName: string;
+    isReschedule?: boolean;
   };
   ReportListing: {
     targetType?: string;
@@ -138,7 +142,6 @@ export type RootStackParamList = {
   AdminVerificationDetail: {
     expedienteId: string;
   };
-  EditProfile: undefined;
   ChangePassword: undefined;
   Preferences: undefined;
   HelpSupport: undefined;
@@ -149,7 +152,10 @@ export type RootStackParamList = {
     otherName?: string;
     unitTitle?: string;
     otherAccountId?: string;
+    unitId?: string;
+    initialDraft?: string;
   };
+  VisitScheduleSettings: undefined;
   Notifications: undefined;
   MyProperties: undefined;
   UnitManagement: {
@@ -160,7 +166,11 @@ export type RootStackParamList = {
     unitId: string;
     title?: string;
   };
-  JoinUnit: undefined;
+  JoinUnit:
+    | {
+        initialCode?: string;
+      }
+    | undefined;
   RentSummary:
     | {
         isApprovedLandlord?: boolean;
@@ -181,6 +191,7 @@ export type RootStackParamList = {
     unitId: string;
     periodo?: string;
     title?: string;
+    paymentNotice?: string;
   };
   RegisterPayment: {
     unitId: string;
@@ -188,6 +199,12 @@ export type RootStackParamList = {
     tenantAccountId: string;
     tenantName?: string;
     suggestedAmount?: number;
+    title?: string;
+    quotaMxn?: number;
+    paidMxn?: number;
+    pendingMxn?: number;
+    unitTotalMxn?: number;
+    tenantCount?: number;
   };
   LandlordPanel: undefined;
   UnitRepairs: {
@@ -208,21 +225,52 @@ export type RootStackParamList = {
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
+const linking: LinkingOptions<RootStackParamList> = {
+  prefixes: ["unihome://"],
+  config: {
+    screens: {
+      ForgotPassword: "restablecer",
+    },
+  },
+};
+
 configureForegroundPushBehavior();
 
 function navigateToPushTarget(target: PushNavigationTarget): void {
   if (!navigationRef.isReady()) {
     return;
   }
-  if (target.screen === "ChatThread") {
-    navigationRef.navigate("ChatThread", target.params);
-    return;
+  switch (target.screen) {
+    case "ChatThread":
+      navigationRef.navigate("ChatThread", target.params);
+      return;
+    case "FirstEntry":
+      navigationRef.navigate("FirstEntry", target.params);
+      return;
+    case "UnitRepairs":
+      navigationRef.navigate("UnitRepairs", target.params);
+      return;
+    case "RentControl":
+      navigationRef.navigate("RentControl", target.params);
+      return;
+    case "MyRent":
+      navigationRef.navigate("MyRent", target.params);
+      return;
+    case "AdminVerificationList":
+      navigationRef.navigate("AdminVerificationList");
+      return;
+    case "AdminVerificationDetail":
+      navigationRef.navigate("AdminVerificationDetail", target.params);
+      return;
+    case "MyVerification":
+      navigationRef.navigate("MyVerification");
+      return;
+    case "ListingDetail":
+      navigationRef.navigate("ListingDetail", target.params);
+      return;
+    default:
+      navigationRef.navigate("Notifications");
   }
-  if (target.screen === "ListingDetail") {
-    navigationRef.navigate("ListingDetail", target.params);
-    return;
-  }
-  navigationRef.navigate("Notifications");
 }
 
 const AppNavigator: React.FC = () => {
@@ -231,10 +279,16 @@ const AppNavigator: React.FC = () => {
   const pendingPushTargetRef = useRef<PushNavigationTarget | null>(null);
 
   useEffect(() => {
-    if (!isAuthenticated || process.env.NODE_ENV === "test") {
+    if (status !== "ConSesion" || process.env.NODE_ENV === "test") {
       return;
     }
     void registerDevicePushToken();
+  }, [status]);
+
+  useEffect(() => {
+    if (!isAuthenticated || process.env.NODE_ENV === "test") {
+      return;
+    }
 
     if (pendingPushTargetRef.current && navigationRef.isReady()) {
       const queued = pendingPushTargetRef.current;
@@ -284,7 +338,7 @@ const AppNavigator: React.FC = () => {
   }
 
   return (
-    <NavigationContainer ref={navigationRef}>
+    <NavigationContainer ref={navigationRef} linking={linking}>
       <Stack.Navigator
         screenOptions={{
           headerShown: false,
@@ -332,7 +386,6 @@ const AppNavigator: React.FC = () => {
               name="AdminVerificationDetail"
               component={AdminVerificationDetailScreen}
             />
-            <Stack.Screen name="EditProfile" component={EditProfileScreen} />
             <Stack.Screen name="ChangePassword" component={ChangePasswordScreen} />
             <Stack.Screen
               name="Preferences"
@@ -351,6 +404,10 @@ const AppNavigator: React.FC = () => {
               options={{ animation: "fade_from_bottom" }}
             />
             <Stack.Screen name="ChatThread" component={ChatThreadScreen} />
+            <Stack.Screen
+              name="VisitScheduleSettings"
+              component={VisitScheduleSettingsScreen}
+            />
             <Stack.Screen
               name="Notifications"
               component={NotificationsScreen}

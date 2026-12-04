@@ -163,12 +163,12 @@ describe("Pruebas Unitarias de Propiedades, Ocupación e Invitaciones (Propertie
     expect(authApi.obtenerInvitacionUnidad).toHaveBeenCalledWith("unit-001");
   });
 
-  test("JoinUnitScreen renderiza campo de código de invitación y botón de vinculación", () => {
+  test("JoinUnitScreen renderiza campo de código de invitación y botón de vinculación", async () => {
     const navigation = createMockNavigation<"JoinUnit">();
     const route = createMockRoute("JoinUnit", undefined);
 
     let tree!: renderer.ReactTestRenderer;
-    act(() => {
+    await act(async () => {
       tree = renderer.create(<JoinUnitScreen navigation={navigation} route={route} />);
     });
 

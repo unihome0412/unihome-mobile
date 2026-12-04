@@ -170,6 +170,8 @@ function validateManifest(file) {
     `${android.package}.MainActivity`,
     // Receptor estándar de AndroidX ProfileInstaller (protegido por android.permission.DUMP).
     "androidx.profileinstaller.ProfileInstallReceiver",
+    // Receptor estándar de Firebase Cloud Messaging para notificaciones push (protegido por C2DM SEND).
+    "com.google.firebase.iid.FirebaseInstanceIdReceiver",
   ]);
   const unexpected = exported.filter((name) => !allowedExported.has(name));
   if (unexpected.length > 0) {

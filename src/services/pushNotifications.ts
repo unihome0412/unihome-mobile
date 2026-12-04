@@ -9,10 +9,59 @@ import {
   setNotificationHandler,
 } from "expo-notifications";
 import { Platform } from "react-native";
-import { authApi } from "./authApi";
+import { ApiError, authApi } from "./authApi";
+
+export interface PushDiagnostics {
+  token: string | null;
+  status: string;
+  httpStatus: number | null;
+  error: string | null;
+  updatedAt: string | null;
+}
 
 let handlerConfigured = false;
 let lastRegisteredPushToken: string | null = null;
+let pushDiagnostics: PushDiagnostics = {
+  token: null,
+  status: "idle",
+  httpStatus: null,
+  error: null,
+  updatedAt: null,
+};
+
+const pushDiagnosticListeners = new Set<(diag: PushDiagnostics) => void>();
+
+export function getPushDiagnostics(): PushDiagnostics {
+  return { ...pushDiagnostics };
+}
+
+export function subscribePushDiagnostics(
+  listener: (diag: PushDiagnostics) => void
+): () => void {
+  pushDiagnosticListeners.add(listener);
+  return () => {
+    pushDiagnosticListeners.delete(listener);
+  };
+}
+
+function setPushDiagnostics(next: Omit<PushDiagnostics, "updatedAt">): void {
+  pushDiagnostics = {
+    ...next,
+    updatedAt: new Date().toISOString(),
+  };
+  const snapshot = { ...pushDiagnostics };
+  pushDiagnosticListeners.forEach((listener) => listener(snapshot));
+}
+
+function logPushDev(level: "log" | "warn", message: string, detail?: unknown): void {
+  if (typeof __DEV__ !== "undefined" && __DEV__ && process.env.NODE_ENV !== "test") {
+    if (detail !== undefined) {
+      console[level](`[Push] ${message}`, detail);
+    } else {
+      console[level](`[Push] ${message}`);
+    }
+  }
+}
 
 export type PushNavigationTarget =
   | {
@@ -21,7 +70,48 @@ export type PushNavigationTarget =
         conversationId: string;
         otherName?: string;
         unitTitle?: string;
+        unitId?: string;
       };
+    }
+  | {
+      screen: "FirstEntry";
+      params: {
+        initialTab: "Mensajes";
+        initialSegment: "visitas" | "chats";
+      };
+    }
+  | {
+      screen: "UnitRepairs";
+      params: {
+        unitId: string;
+        canUpdateStatus?: boolean;
+      };
+    }
+  | {
+      screen: "RentControl";
+      params: {
+        unitId: string;
+        periodo?: string;
+      };
+    }
+  | {
+      screen: "MyRent";
+      params: {
+        unitId: string;
+        periodo?: string;
+      };
+    }
+  | {
+      screen: "AdminVerificationList";
+    }
+  | {
+      screen: "AdminVerificationDetail";
+      params: {
+        expedienteId: string;
+      };
+    }
+  | {
+      screen: "MyVerification";
     }
   | {
       screen: "ListingDetail";
@@ -73,17 +163,32 @@ function resolveEasProjectId(): string | undefined {
  */
 export async function registerDevicePushToken(): Promise<string | null> {
   if (Platform.OS === "web" || !Device.isDevice) {
+    const reason =
+      Platform.OS === "web"
+        ? "Push no disponible en web."
+        : "Push requiere dispositivo físico (no emulador).";
+    setPushDiagnostics({
+      token: null,
+      status: Platform.OS === "web" ? "unsupported_web" : "emulator_unsupported",
+      httpStatus: null,
+      error: reason,
+    });
+    logPushDev("warn", reason);
     return null;
   }
 
   try {
     if (Platform.OS === "android") {
-      await setNotificationChannelAsync("default", {
-        name: "Notificaciones UniHome",
-        importance: AndroidImportance.MAX,
-        vibrationPattern: [0, 250, 250, 250],
-        lightColor: "#D9544A",
-      });
+      try {
+        await setNotificationChannelAsync("default", {
+          name: "Notificaciones UniHome",
+          importance: AndroidImportance.MAX,
+          vibrationPattern: [0, 250, 250, 250],
+          lightColor: "#D9544A",
+        });
+      } catch (channelErr) {
+        logPushDev("warn", "No se pudo crear el canal Android por defecto", channelErr);
+      }
     }
 
     const existingPerm = await getPermissionsAsync();
@@ -93,6 +198,13 @@ export async function registerDevicePushToken(): Promise<string | null> {
       finalStatus = requested.status;
     }
     if (finalStatus !== "granted") {
+      setPushDiagnostics({
+        token: null,
+        status: "permission_denied",
+        httpStatus: null,
+        error: `Permiso de notificaciones: ${finalStatus}`,
+      });
+      logPushDev("warn", `Permiso denegado: ${finalStatus}`);
       return null;
     }
 
@@ -102,17 +214,63 @@ export async function registerDevicePushToken(): Promise<string | null> {
     );
     const expoPushToken = tokenResult?.data;
     if (!expoPushToken) {
+      setPushDiagnostics({
+        token: null,
+        status: "token_empty",
+        httpStatus: null,
+        error: "getExpoPushTokenAsync devolvió vacío.",
+      });
+      logPushDev("warn", "getExpoPushTokenAsync devolvió vacío");
       return null;
     }
 
     lastRegisteredPushToken = expoPushToken;
+    logPushDev("log", `ExpoPushToken obtenido: ${expoPushToken}`);
     const plataforma: "android" | "ios" = Platform.OS === "ios" ? "ios" : "android";
-    await authApi.registrarPushToken({ token: expoPushToken, plataforma }).catch(() => {
-      // Silencioso mientras el backend publica EP-PUSH-01 o si no hay red puntual
-    });
+    try {
+      await authApi.registrarPushToken({ token: expoPushToken, plataforma });
+      setPushDiagnostics({
+        token: expoPushToken,
+        status: "registered",
+        httpStatus: 204,
+        error: null,
+      });
+      logPushDev("log", "POST /api/v1/dispositivos/push-token -> 204 (OK)");
+    } catch (err) {
+      const httpStatus =
+        err instanceof ApiError
+          ? err.status
+          : typeof (err as { status?: unknown } | null)?.status === "number"
+            ? (err as { status: number }).status
+            : null;
+      const errMsg =
+        err instanceof ApiError
+          ? err.detail || err.message
+          : err instanceof Error
+            ? err.message
+            : "Error desconocido al registrar push-token";
+      setPushDiagnostics({
+        token: expoPushToken,
+        status: "backend_error",
+        httpStatus,
+        error: errMsg,
+      });
+      logPushDev(
+        "warn",
+        `POST /api/v1/dispositivos/push-token falló (HTTP ${httpStatus ?? "red"}): ${errMsg}`
+      );
+    }
 
     return expoPushToken;
-  } catch {
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    setPushDiagnostics({
+      token: null,
+      status: "token_error",
+      httpStatus: null,
+      error: errMsg,
+    });
+    logPushDev("warn", `Error en getExpoPushTokenAsync / registro push: ${errMsg}`, err);
     return null;
   }
 }
@@ -139,7 +297,30 @@ export async function unregisterDevicePushToken(): Promise<void> {
 export function parsePushNavigationTarget(
   rawData: Record<string, unknown> | undefined
 ): PushNavigationTarget {
-  if (rawData && typeof rawData.conversationId === "string" && rawData.conversationId.trim()) {
+  if (!rawData) {
+    return { screen: "Notifications" };
+  }
+
+  const rawType =
+    typeof rawData.type === "string"
+      ? rawData.type.trim().toLowerCase()
+      : typeof rawData.tipo === "string"
+        ? rawData.tipo.trim().toLowerCase()
+        : typeof rawData.screen === "string"
+          ? rawData.screen.trim().toLowerCase()
+          : "";
+  const unitId =
+    typeof rawData.unitId === "string" && rawData.unitId.trim()
+      ? rawData.unitId.trim()
+      : undefined;
+  const periodo =
+    typeof rawData.periodo === "string" && rawData.periodo.trim()
+      ? rawData.periodo.trim()
+      : undefined;
+  const isOwner = rawData.role === "owner" || rawData.isOwner === true;
+  const isAdmin = rawData.role === "admin" || rawData.isAdmin === true;
+
+  if (typeof rawData.conversationId === "string" && rawData.conversationId.trim()) {
     return {
       screen: "ChatThread",
       params: {
@@ -148,17 +329,62 @@ export function parsePushNavigationTarget(
           typeof rawData.otherName === "string" ? rawData.otherName : undefined,
         unitTitle:
           typeof rawData.unitTitle === "string" ? rawData.unitTitle : undefined,
+        ...(unitId ? { unitId } : {}),
       },
     };
   }
-  if (rawData && typeof rawData.unitId === "string" && rawData.unitId.trim()) {
+
+  if (/(visita|visit)/.test(rawType)) {
+    return {
+      screen: "FirstEntry",
+      params: {
+        initialTab: "Mensajes",
+        initialSegment: "visitas",
+      },
+    };
+  }
+
+  if (/(reparaci[oó]n|repair)/.test(rawType) && unitId) {
+    return {
+      screen: "UnitRepairs",
+      params: {
+        unitId,
+        canUpdateStatus: isOwner,
+      },
+    };
+  }
+
+  if (/(renta|rent|pago|payment)/.test(rawType) && unitId) {
+    if (isOwner) {
+      return {
+        screen: "RentControl",
+        params: { unitId, ...(periodo ? { periodo } : {}) },
+      };
+    }
+    return {
+      screen: "MyRent",
+      params: { unitId, ...(periodo ? { periodo } : {}) },
+    };
+  }
+
+  if (typeof rawData.expedienteId === "string" && rawData.expedienteId.trim()) {
+    return {
+      screen: "AdminVerificationDetail",
+      params: { expedienteId: rawData.expedienteId.trim() },
+    };
+  }
+
+  if (/(verificaci[oó]n|verification)/.test(rawType)) {
+    return isAdmin ? { screen: "AdminVerificationList" } : { screen: "MyVerification" };
+  }
+
+  if (unitId) {
     return {
       screen: "ListingDetail",
-      params: {
-        unitId: rawData.unitId.trim(),
-      },
+      params: { unitId },
     };
   }
+
   return { screen: "Notifications" };
 }
 

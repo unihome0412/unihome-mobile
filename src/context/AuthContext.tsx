@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { authApi, EliminarCuentaInput, LoginInput } from "../services/authApi";
+import {
+  authApi,
+  EliminarCuentaInput,
+  LoginInput,
+  registerSessionExpiredHandler,
+} from "../services/authApi";
 import { unregisterDevicePushToken } from "../services/pushNotifications";
 import { sessionStorage } from "../services/sessionStorage";
 
@@ -57,6 +62,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
         await authApi.refrescarSesion();
+        sessionStorage.setActiveEmailInMemory(storedEmail);
         if (mounted) {
           setUserEmail(storedEmail);
           setStatus("ConSesion");
@@ -76,11 +82,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  useEffect(() => {
+    registerSessionExpiredHandler(() => {
+      sessionStorage.setActiveEmailInMemory(null);
+      setUserEmail(null);
+      setSelectedUniversity(null);
+      setStatus("SinSesion");
+    });
+    return () => {
+      registerSessionExpiredHandler(null);
+    };
+  }, []);
+
   const login = useCallback(async (input: LoginInput) => {
     setStatus("Autenticando");
     try {
       await authApi.iniciarSesion(input);
       const cleanEmail = input.correo.trim().toLowerCase();
+      sessionStorage.setActiveEmailInMemory(cleanEmail);
+      setSelectedUniversity(null);
       setUserEmail(cleanEmail);
       setStatus("ConSesion");
     } catch (error) {
@@ -95,6 +115,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await unregisterDevicePushToken();
       await authApi.cerrarSesion();
     } finally {
+      sessionStorage.setActiveEmailInMemory(null);
       setUserEmail(null);
       setSelectedUniversity(null);
       setStatus("SinSesion");
@@ -104,6 +125,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteAccount = useCallback(async (input: EliminarCuentaInput) => {
     await unregisterDevicePushToken();
     await authApi.eliminarMiCuenta(input);
+    sessionStorage.setActiveEmailInMemory(null);
     setUserEmail(null);
     setSelectedUniversity(null);
     setStatus("SinSesion");

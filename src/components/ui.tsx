@@ -433,6 +433,7 @@ export function Button({
   secondary = false,
   disabled = false,
   style,
+  textStyle: customTextStyle,
 }: {
   children: ReactNode;
   onPress?: () => void;
@@ -444,6 +445,7 @@ export function Button({
   secondary?: boolean;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
 }) {
   const effectiveVariant = secondary ? "secondary" : variant;
   const isDisabled = disabled || loading;
@@ -497,7 +499,9 @@ export function Button({
           />
         ) : null}
         {typeof children === "string" ? (
-          <Text style={[styles.buttonText, textStyle]}>{children}</Text>
+          <Text style={[styles.buttonText, textStyle, customTextStyle]}>
+            {children}
+          </Text>
         ) : (
           children
         )}

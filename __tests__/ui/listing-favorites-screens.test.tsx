@@ -8,7 +8,7 @@ import {
 } from "../../src/screens/ListingDetailScreens";
 import { createMockNavigation, createMockRoute } from "./test-helpers";
 import { mockAppDataValue, mockAuthValue } from "./mock-context";
-import type { UnidadFichaResponse } from "../../src/services/authApi";
+import { authApi, type UnidadFichaResponse } from "../../src/services/authApi";
 
 jest.mock("../../src/context/AuthContext", () => ({
   useAuth: () => mockAuthValue,
@@ -46,6 +46,7 @@ jest.mock("../../src/services/authApi", () => {
     authApi: {
       ...actual.authApi,
       obtenerFichaUnidad: jest.fn().mockResolvedValue(mockFichaResponse),
+      listarMisPropiedades: jest.fn().mockResolvedValue([]),
       toggleFavorito: jest.fn().mockResolvedValue({ id: "00000000-0000-0000-0000-000000000001", esFavorito: true }),
     },
   };
@@ -112,5 +113,40 @@ describe("Pruebas Unitarias de Pantallas de Detalle, Favoritos y Visitas (Listin
 
     expect(tree).not.toBeNull();
     expect(tree?.toJSON()).toBeDefined();
+  });
+
+  test("ListingDetailScreen oculta controles de estudiante y muestra 'Administrar mi espacio' cuando la unidad pertenece al arrendador", async () => {
+    const ownedUnitId = "00000000-0000-0000-0000-000000000001";
+    (authApi.listarMisPropiedades as jest.Mock).mockResolvedValueOnce([
+      {
+        id: "prop-own",
+        nombre: "Residencial Propio",
+        tipoPropiedad: "Casa",
+        totalHabitaciones: 1,
+        habitacionesDisponibles: 1,
+        habitaciones: [{ id: ownedUnitId, tipoUnidad: "Habitacion", estado: "Disponible" }],
+      },
+    ]);
+
+    const navigation = createMockNavigation<"ListingDetail">();
+    const route = createMockRoute("ListingDetail", {
+      unitId: ownedUnitId,
+      universityName: "BUAP",
+    });
+
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(<ListingDetailScreen navigation={navigation} route={route} />);
+    });
+
+    const texts = tree.root
+      .findAll((n) => typeof n.props?.children === "string")
+      .map((n) => n.props.children as string)
+      .join(" | ");
+
+    expect(texts).toContain("Administrar mi espacio");
+    expect(texts).not.toContain("Agendar visita");
+    expect(texts).not.toContain("Mensaje al arrendador");
+    expect(texts).not.toContain("Reportar este anuncio");
   });
 });

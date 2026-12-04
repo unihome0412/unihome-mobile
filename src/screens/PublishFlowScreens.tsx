@@ -287,6 +287,8 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
   const { universities, draftProperty, setDraftProperty } = useAppData();
   const [mapSize, setMapSize] = useState({ width: 320, height: 196 });
   const [loading, setLoading] = useState(false);
+  const [aiDraftLoading, setAiDraftLoading] = useState(false);
+  const [aiDraftNote, setAiDraftNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -333,6 +335,42 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
       km: kmFromPin(sample.pin),
     }));
     setFieldErrors((prev) => ({ ...prev, address: "", colonia: "" }));
+  };
+
+  const handleGenerateDraftWithAi = async () => {
+    setErrorMsg(null);
+    setAiDraftNote(null);
+    setAiDraftLoading(true);
+    try {
+      const effectiveUniId = UUID_REGEX.test(draftProperty.universityId)
+        ? draftProperty.universityId
+        : realUniversities[0]?.id ?? null;
+
+      const res = await authApi.redactarEspacioConIa({
+        tipoPropiedad: toTipoPropiedadEnum(draftProperty.kind),
+        colonia: draftProperty.colonia.trim() || null,
+        universidadId: effectiveUniId,
+        notasZona: draftProperty.zone.trim().slice(0, 500) || null,
+        notasReglas: draftProperty.rules.trim().slice(0, 500) || null,
+      });
+
+      setDraftProperty((prev) => ({
+        ...prev,
+        zone: (res.informacionZona ?? prev.zone).slice(0, 1000),
+        rules: (res.reglasConvivencia ?? prev.rules).slice(0, 2000),
+      }));
+      setAiDraftNote(
+        "Propuesta generada con IA. Revísala y ajústala a tu gusto antes de continuar."
+      );
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorMsg(err.detail || err.message);
+      } else {
+        setErrorMsg("No pudimos generar la redacción con IA en este momento.");
+      }
+    } finally {
+      setAiDraftLoading(false);
+    }
   };
 
   const handleContinue = async () => {
@@ -634,6 +672,23 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
               })}
           </View>
         </Field>
+
+        <View style={styles.mb14}>
+          <Button
+            variant="secondary"
+            loading={aiDraftLoading}
+            onPress={() => void handleGenerateDraftWithAi()}
+            icon={<Icon name="file" size={16} color={colors.mintDark} />}
+          >
+            Redactar zona y reglas con IA
+          </Button>
+        </View>
+
+        {aiDraftNote ? (
+          <View style={styles.mb14}>
+            <Note tone="mint">{aiDraftNote}</Note>
+          </View>
+        ) : null}
 
         <Field
           label="Información de la zona"

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -34,14 +34,41 @@ import {
 import { colors, fonts } from "../theme/tokens";
 import { RootStackParamList } from "../../App";
 
+const REPAIR_STATUS_OPTIONS: { val: EstadoReparacion; label: string }[] = [
+  { val: "Pendiente", label: "Pendiente" },
+  { val: "EnProceso", label: "En proceso" },
+  { val: "Atendido", label: "Resuelto" },
+];
+
 function formatRepairStatus(estado: EstadoReparacion): {
   label: string;
   tone: "mint" | "gold" | "coral" | "slate";
 } {
-  if (estado === 2 || estado === "Atendido") return { label: "Resuelto", tone: "mint" };
-  if (estado === 1 || estado === "EnProceso") return { label: "En proceso", tone: "gold" };
-  if (estado === 0 || estado === "Pendiente") return { label: "Pendiente", tone: "coral" };
-  return { label: `Estado #${String(estado)}`, tone: "slate" };
+  if (estado === "Atendido") return { label: "Resuelto", tone: "mint" };
+  if (estado === "EnProceso") return { label: "En proceso", tone: "gold" };
+  if (estado === "Pendiente") return { label: "Pendiente", tone: "coral" };
+  return { label: String(estado), tone: "slate" };
+}
+
+function resolveRepairStatusError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 403) {
+      return "Solo el arrendador titular de este espacio puede cambiar el estado del reporte.";
+    }
+    const fieldMsg = err.getFieldError("estado") || err.getFieldError("Estado");
+    if (fieldMsg && !/JSON value could not be converted/i.test(fieldMsg)) {
+      return fieldMsg;
+    }
+    if (
+      err.detail &&
+      err.detail.trim() !== "Revise los campos indicados en errors." &&
+      !/JSON value could not be converted/i.test(err.detail)
+    ) {
+      return err.detail;
+    }
+    return "No pudimos actualizar el estado del reporte. Inténtalo nuevamente.";
+  }
+  return "No pudimos actualizar el estado de la reparación.";
 }
 
 function formatDateShort(iso: string): string {
@@ -208,6 +235,25 @@ export const UnitRepairsScreen: React.FC<UnitRepairsProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const hasMountedFocusRef = useRef(false);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    setErrorMsg(null);
+    try {
+      const data = await authApi.listarReparacionesUnidad(unitId);
+      setRepairs(Array.isArray(data) ? data : []);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorMsg(err.detail || err.message);
+      } else {
+        setErrorMsg("No pudimos actualizar la lista de reparaciones.");
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }, [unitId]);
 
   useEffect(() => {
     let active = true;
@@ -234,27 +280,23 @@ export const UnitRepairsScreen: React.FC<UnitRepairsProps> = ({
     };
   }, [unitId]);
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    setErrorMsg(null);
-    try {
-      const data = await authApi.listarReparacionesUnidad(unitId);
-      setRepairs(Array.isArray(data) ? data : []);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMsg(err.detail || err.message);
-      } else {
-        setErrorMsg("No pudimos actualizar la lista de reparaciones.");
+  useEffect(() => {
+    if (typeof navigation.addListener !== "function") return;
+    const unsubscribe = navigation.addListener("focus", () => {
+      if (!hasMountedFocusRef.current) {
+        hasMountedFocusRef.current = true;
+        return;
       }
-    } finally {
-      setRefreshing(false);
-    }
-  };
+      void handleRefresh();
+    });
+    return unsubscribe;
+  }, [handleRefresh, navigation]);
 
   const handleStatusChange = async (rep: ReparacionResponse, nextEstado: EstadoReparacion) => {
-    if (updatingId) return;
+    if (updatingId || rep.estado === nextEstado) return;
     setUpdatingId(rep.id);
     setErrorMsg(null);
+    setStatusNotice(null);
     try {
       const updated = await authApi.cambiarEstadoReparacionUnidad(
         unitId,
@@ -264,12 +306,10 @@ export const UnitRepairsScreen: React.FC<UnitRepairsProps> = ({
       setRepairs((prev) =>
         prev.map((item) => (item.id === rep.id ? updated : item))
       );
+      const nextLabel = formatRepairStatus(updated.estado).label;
+      setStatusNotice(`Reporte actualizado a "${nextLabel}".`);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMsg(err.detail || err.message);
-      } else {
-        setErrorMsg("No pudimos actualizar el estado de la reparación.");
-      }
+      setErrorMsg(resolveRepairStatusError(err));
     } finally {
       setUpdatingId(null);
     }
@@ -310,9 +350,23 @@ export const UnitRepairsScreen: React.FC<UnitRepairsProps> = ({
           </View>
         ) : null}
 
-        {errorMsg ? (
+        {statusNotice ? (
           <View style={styles.mb12}>
+            <Note tone="mint">{statusNotice}</Note>
+          </View>
+        ) : null}
+
+        {errorMsg ? (
+          <View style={[styles.mb12, { gap: 10 }]}>
             <Note tone="danger">{errorMsg}</Note>
+            <Button
+              variant="secondary"
+              size="sm"
+              full={false}
+              onPress={() => void handleRefresh()}
+            >
+              Reintentar
+            </Button>
           </View>
         ) : null}
 
@@ -352,31 +406,59 @@ export const UnitRepairsScreen: React.FC<UnitRepairsProps> = ({
 
                   {canUpdateStatus ? (
                     <View style={styles.statusBtnsRow}>
-                      {[
-                        { val: 0, label: "Pendiente" },
-                        { val: 1, label: "En proceso" },
-                        { val: 2, label: "Resuelto" },
-                      ].map((opt) => (
-                        <Pressable
-                          key={opt.val}
-                          accessibilityRole="button"
-                          disabled={isBusy || rep.estado === opt.val}
-                          onPress={() => void handleStatusChange(rep, opt.val)}
-                          style={[
-                            styles.statusChip,
-                            rep.estado === opt.val ? styles.statusChipActive : null,
-                          ]}
-                        >
-                          <Text
+                      {REPAIR_STATUS_OPTIONS.map((opt) => {
+                        const isCurrent = rep.estado === opt.val;
+                        return (
+                          <Pressable
+                            key={opt.val}
+                            accessibilityRole="button"
+                            accessibilityState={{
+                              selected: isCurrent,
+                              disabled: isBusy || isCurrent,
+                            }}
+                            disabled={isBusy || isCurrent}
+                            onPress={() => void handleStatusChange(rep, opt.val)}
                             style={[
-                              styles.statusChipText,
-                              rep.estado === opt.val ? styles.statusChipTextActive : null,
+                              styles.statusChip,
+                              isCurrent
+                                ? opt.val === "Atendido"
+                                  ? styles.statusChipActiveMint
+                                  : opt.val === "EnProceso"
+                                    ? styles.statusChipActiveGold
+                                    : styles.statusChipActive
+                                : null,
                             ]}
                           >
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      ))}
+                            {isCurrent ? (
+                              <Icon
+                                name="check"
+                                size={12}
+                                color={
+                                  opt.val === "Atendido"
+                                    ? colors.mintDark
+                                    : opt.val === "EnProceso"
+                                      ? colors.goldDark
+                                      : colors.coralDark
+                                }
+                              />
+                            ) : null}
+                            <Text
+                              style={[
+                                styles.statusChipText,
+                                isCurrent
+                                  ? opt.val === "Atendido"
+                                    ? styles.statusChipTextActiveMint
+                                    : opt.val === "EnProceso"
+                                      ? styles.statusChipTextActiveGold
+                                      : styles.statusChipTextActive
+                                  : null,
+                              ]}
+                            >
+                              {opt.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
                     </View>
                   ) : null}
                 </View>
@@ -979,6 +1061,8 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   statusChip: {
+    flexDirection: "row",
+    gap: 5,
     minHeight: 40,
     paddingHorizontal: 12,
     borderRadius: 10,
@@ -989,8 +1073,19 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   statusChipActive: {
+    borderWidth: 1.5,
     borderColor: colors.coralDark,
     backgroundColor: colors.coralSoft,
+  },
+  statusChipActiveGold: {
+    borderWidth: 1.5,
+    borderColor: colors.goldDark,
+    backgroundColor: colors.goldSoft,
+  },
+  statusChipActiveMint: {
+    borderWidth: 1.5,
+    borderColor: colors.mintDark,
+    backgroundColor: colors.mintSoft,
   },
   statusChipText: {
     fontSize: 12.5,
@@ -998,6 +1093,15 @@ const styles = StyleSheet.create({
     color: colors.slate700,
   },
   statusChipTextActive: {
+    fontWeight: "700",
     color: colors.coralDark,
+  },
+  statusChipTextActiveGold: {
+    fontWeight: "700",
+    color: colors.goldDark,
+  },
+  statusChipTextActiveMint: {
+    fontWeight: "700",
+    color: colors.mintDark,
   },
 });

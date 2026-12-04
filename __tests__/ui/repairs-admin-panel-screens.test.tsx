@@ -28,7 +28,7 @@ const mockRepairs: ReparacionResponse[] = [
     unitId: "unit-001",
     titulo: "Fuga en llave de cocina",
     descripcion: "Gotea lentamente al cerrar la llave.",
-    estado: 0,
+    estado: "Pendiente",
     foto: null,
     reportadoPorAccountId: "acc-100",
     reportadoPorNombreCompleto: "Valeria Sánchez",
