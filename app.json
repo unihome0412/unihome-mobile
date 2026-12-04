@@ -10,10 +10,7 @@
     "android": {
       "package": "mx.unihome.app",
       "versionCode": 1000000,
-      "googleServicesFile": "./google-services.json",
-      "permissions": [
-        "android.permission.POST_NOTIFICATIONS"
-      ],
+      "permissions": ["android.permission.POST_NOTIFICATIONS"],
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF"
       },
