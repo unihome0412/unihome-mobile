@@ -7,7 +7,6 @@ import {
 } from "../../src/screens/FirstEntryScreens";
 import {
   ChangePasswordScreen,
-  EditProfileScreen,
   HelpSupportScreen,
   PreferencesScreen,
 } from "../../src/screens/ProfileExtraScreens";
@@ -119,19 +118,6 @@ describe("Pruebas Unitarias de Pantallas de Exploración y Perfil (Explore & Pro
     let tree!: renderer.ReactTestRenderer;
     act(() => {
       tree = renderer.create(<DeleteAccountScreen navigation={navigation} route={route} />);
-    });
-
-    expect(tree).not.toBeNull();
-    expect(tree?.toJSON()).toBeDefined();
-  });
-
-  test("EditProfileScreen renderiza formulario de edición de datos personales y teléfono", () => {
-    const navigation = createMockNavigation<"EditProfile">();
-    const route = createMockRoute("EditProfile", undefined);
-
-    let tree!: renderer.ReactTestRenderer;
-    act(() => {
-      tree = renderer.create(<EditProfileScreen navigation={navigation} route={route} />);
     });
 
     expect(tree).not.toBeNull();

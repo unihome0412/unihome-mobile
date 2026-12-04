@@ -74,24 +74,6 @@ import { FavoritesContent } from "./ListingDetailScreens";
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function distanceKm(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number
-): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) *
-      Math.cos(toRad(lat2)) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
 export function latLngToMapPercent(
   latitud: number,
   longitud: number,
@@ -151,6 +133,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     myMapPin,
     refreshMyMapPin,
     explorationFromServer,
+    explorationError,
     isLoadingExploration,
     refreshExploration,
     favoriteIds,
@@ -228,12 +211,13 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     };
   }, []);
   const skipAutoHydrateRef = useRef(false);
+  const [previousUniversity, setPreviousUniversity] = useState<SelectedUniversity | null>(
+    null
+  );
   const [changingUni, setChangingUni] = useState(false);
+  const [showNoCampusAiSearch, setShowNoCampusAiSearch] = useState(false);
   const [searchUni, setSearchUni] = useState("");
   const [uniDropdownOpen, setUniDropdownOpen] = useState(!selectedUniversity && !isGuest);
-  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [locatingUnis, setLocatingUnis] = useState(false);
-  const [locationHint, setLocationHint] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
   // Estado de Exploración (Mapa / Lista / Filtros)
@@ -251,7 +235,36 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   const [sortBy, setSortBy] = useState<SortOption>("Recomendados");
   const [refreshingExploration, setRefreshingExploration] = useState(false);
 
+  // Estado del Buscador Inteligente con IA (POST /api/v1/exploracion/busqueda-ia)
+  const [aiQuery, setAiQuery] = useState("");
+  const [aiInputFocused, setAiInputFocused] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResults, setAiResults] = useState<ListingItem[] | null>(null);
+
+  const clearAiSearch = useCallback(() => {
+    setAiQuery("");
+    setAiSummary(null);
+    setAiError(null);
+    setAiResults(null);
+  }, []);
+
+  const resetGuestExplorationFilters = useCallback(() => {
+    clearAiSearch();
+    setMaxPrice(0);
+    setMaxKm(0);
+    setOccupancyFilter("Todas");
+    setGenderFilter("Todos");
+    setSortBy("Recomendados");
+    setFiltersOpen(false);
+    setViewMode("mapa");
+    setSearchUni("");
+    setSelectedPinId(null);
+  }, [clearAiSearch]);
+
   const handleRefreshExploration = useCallback(async () => {
+    clearAiSearch();
     setRefreshingExploration(true);
     try {
       const uniId = selectedUniversity?.id;
@@ -262,14 +275,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     } finally {
       setRefreshingExploration(false);
     }
-  }, [isGuest, refreshExploration, refreshMyMapPin, selectedUniversity?.id]);
-
-  // Estado del Buscador Inteligente con IA (POST /api/v1/exploracion/busqueda-ia)
-  const [aiQuery, setAiQuery] = useState("");
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiSummary, setAiSummary] = useState<string | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiResults, setAiResults] = useState<ListingItem[] | null>(null);
+  }, [clearAiSearch, isGuest, refreshExploration, refreshMyMapPin, selectedUniversity?.id]);
 
   // Estado de Bandeja de Chat Real (GET /api/v1/conversaciones)
   const [conversations, setConversations] = useState<ConversacionResumenResponse[]>([]);
@@ -587,7 +593,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   }, [isGuest, navigation, refreshMyMapPin, route.params]);
 
   useEffect(() => {
-    refreshUniversities(searchUni);
+    const delay = searchUni.trim() ? 300 : 0;
+    const timer = setTimeout(() => {
+      refreshUniversities(searchUni);
+    }, delay);
+    return () => clearTimeout(timer);
   }, [searchUni, refreshUniversities]);
 
   // En ConSesion, restaura automáticamente la universidad desde el perfil del servidor o SecureStore (por correo),
@@ -650,17 +660,35 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   useEffect(() => {
     if (universities.length === 0 || !universitiesFromServer) return;
     if (selectedUniversity && !UUID_REGEX.test(selectedUniversity.id)) {
-      const firstReal = universities.find((u) => u.activa && UUID_REGEX.test(u.id));
+      const bySiglas = universities.find(
+        (u) =>
+          u.activa &&
+          UUID_REGEX.test(u.id) &&
+          u.siglas.toLowerCase() === selectedUniversity.siglas.toLowerCase()
+      );
+      const firstReal =
+        bySiglas ?? universities.find((u) => u.activa && UUID_REGEX.test(u.id));
       if (firstReal) {
-        setSelectedUniversity({
+        const upgraded: SelectedUniversity = {
           id: firstReal.id,
           siglas: firstReal.siglas,
           nombre: firstReal.nombre,
           ciudad: firstReal.ciudad,
-        });
+        };
+        setSelectedUniversity(upgraded);
+        if (!isGuest) {
+          void sessionStorage.setSelectedUniversity?.(upgraded, userEmail);
+        }
       }
     }
-  }, [selectedUniversity, setSelectedUniversity, universities, universitiesFromServer]);
+  }, [
+    isGuest,
+    selectedUniversity,
+    setSelectedUniversity,
+    universities,
+    universitiesFromServer,
+    userEmail,
+  ]);
 
   // Al contar con un UUID válido de universidad, carga automáticamente los alojamientos reales en vivo.
   const selectedUniId = selectedUniversity?.id;
@@ -684,9 +712,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     };
     skipAutoHydrateRef.current = false;
     setSelectedUniversity(selected);
+    setPreviousUniversity(null);
     setChangingUni(false);
+    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(false);
-    setLocationHint(null);
     Keyboard.dismiss();
     if (!isGuest) {
       void sessionStorage.setSelectedUniversity?.(selected, userEmail);
@@ -763,7 +792,9 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setAiError(null);
     try {
       const defaultUniId =
-        selectedUniversity && UUID_REGEX.test(selectedUniversity.id)
+        !changingUni &&
+        selectedUniversity &&
+        UUID_REGEX.test(selectedUniversity.id)
           ? selectedUniversity.id
           : undefined;
       const res = await authApi.buscarConIa({
@@ -772,11 +803,43 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         page: 1,
         pageSize: 10,
       });
-      const mapped = (Array.isArray(res.resultados) ? res.resultados : []).map((dto, idx) =>
-        mapTarjetaResponseToListing(dto, idx)
-      );
+      const mapped = (Array.isArray(res.resultados) ? res.resultados : [])
+        .map((dto, idx) => mapTarjetaResponseToListing(dto, idx))
+        .filter((item) => item.status !== "Ocupada");
       setAiSummary(res.resumen);
       setAiResults(mapped);
+      if (!selectedUniversity || changingUni) {
+        const appliedUniId = res.filtrosAplicados?.universidadId;
+        const inferredUni =
+          (appliedUniId ? universities.find((u) => u.id === appliedUniId) : undefined) ??
+          (mapped.length > 0
+            ? universities.find((u) => u.activa && UUID_REGEX.test(u.id)) ?? universities[0]
+            : undefined);
+        if (inferredUni || appliedUniId) {
+          const nextUni: SelectedUniversity = inferredUni
+            ? {
+                id: inferredUni.id,
+                siglas: inferredUni.siglas,
+                nombre: inferredUni.nombre,
+                ciudad: inferredUni.ciudad,
+              }
+            : {
+                id: appliedUniId!,
+                siglas: res.filtrosAplicados?.universidadNombre || "Campus",
+                nombre: res.filtrosAplicados?.universidadNombre || "Campus",
+                ciudad: "",
+              };
+          skipAutoHydrateRef.current = false;
+          setSelectedUniversity(nextUni);
+          setPreviousUniversity(null);
+          setChangingUni(false);
+          setShowNoCampusAiSearch(false);
+          setUniDropdownOpen(false);
+          if (!isGuest) {
+            void sessionStorage.setSelectedUniversity?.(nextUni, userEmail);
+          }
+        }
+      }
       setViewMode("lista");
       setFiltersOpen(false);
     } catch (err) {
@@ -788,13 +851,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     } finally {
       setAiLoading(false);
     }
-  };
-
-  const clearAiSearch = () => {
-    setAiQuery("");
-    setAiSummary(null);
-    setAiError(null);
-    setAiResults(null);
   };
 
   const activeFilterCount =
@@ -829,17 +885,23 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     sortBy,
   ]);
 
+  const displayedListings = aiResults ?? filteredListings;
   const selectedPinListing: ListingItem | undefined =
-    (selectedPinCardListing && selectedPinCardListing.id === selectedPinId
+    (selectedPinCardListing &&
+    selectedPinCardListing.id === selectedPinId &&
+    displayedListings.some((item) => item.id === selectedPinCardListing.id)
       ? selectedPinCardListing
       : undefined) ??
-    filteredListings.find((item) => item.id === selectedPinId) ??
-    filteredListings[0];
+    displayedListings.find((item) => item.id === selectedPinId) ??
+    displayedListings[0];
 
   const handleStartChangeUniversity = useCallback(() => {
     skipAutoHydrateRef.current = true;
+    clearAiSearch();
+    setPreviousUniversity(selectedUniversity);
     setSelectedUniversity(null);
     setChangingUni(true);
+    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(true);
     setSearchUni("");
     if (!isGuest) {
@@ -849,105 +911,145 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         void sessionStorage.setSelectedUniversity?.(null, userEmail);
       }
     }
-  }, [isGuest, setSelectedUniversity, userEmail]);
+  }, [clearAiSearch, isGuest, selectedUniversity, setSelectedUniversity, userEmail]);
 
-  const handleUseLocationForNearbyUnis = useCallback(() => {
-    const geo = (
-      globalThis as {
-        navigator?: {
-          geolocation?: {
-            getCurrentPosition?: (
-              success: (pos: { coords: { latitude: number; longitude: number } }) => void,
-              error?: () => void,
-              options?: { enableHighAccuracy?: boolean; timeout?: number }
-            ) => void;
-          };
-        };
-      }
-    ).navigator?.geolocation;
-
-    if (!geo || typeof geo.getCurrentPosition !== "function") {
-      setLocationHint(
-        "La ubicación no está disponible aquí. Busca tu universidad por nombre, siglas o ciudad."
-      );
-      setUniDropdownOpen(true);
-      return;
+  const handleRestorePreviousUniversity = useCallback(() => {
+    if (!previousUniversity) return;
+    skipAutoHydrateRef.current = false;
+    setSelectedUniversity(previousUniversity);
+    setPreviousUniversity(null);
+    setChangingUni(false);
+    setShowNoCampusAiSearch(false);
+    setUniDropdownOpen(false);
+    if (!isGuest) {
+      void sessionStorage.setSelectedUniversity?.(previousUniversity, userEmail);
     }
-
-    setLocatingUnis(true);
-    setLocationHint(null);
-    geo.getCurrentPosition(
-      (pos) => {
-        if (!isMountedRef.current) return;
-        setUserCoords({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-        });
-        setLocatingUnis(false);
-        setUniDropdownOpen(true);
-      },
-      () => {
-        if (!isMountedRef.current) return;
-        setLocatingUnis(false);
-        setLocationHint(
-          "No se concedió acceso a tu ubicación. Puedes buscar tu universidad manualmente arriba."
-        );
-        setUniDropdownOpen(true);
-      },
-      { enableHighAccuracy: false, timeout: 8000 }
-    );
-  }, []);
+  }, [isGuest, previousUniversity, setSelectedUniversity, userEmail]);
 
   const query = searchUni.trim().toLowerCase();
-  const filteredUnis = universities
-    .filter(
-      (u) =>
-        u.activa &&
-        (!query ||
-          u.siglas.toLowerCase().includes(query) ||
-          u.nombre.toLowerCase().includes(query) ||
-          u.ciudad.toLowerCase().includes(query) ||
-          u.nombreYCampus.toLowerCase().includes(query))
-    )
-    .sort((a, b) => {
-      if (!userCoords) return 0;
-      return (
-        distanceKm(userCoords.lat, userCoords.lng, a.latitud, a.longitud) -
-        distanceKm(userCoords.lat, userCoords.lng, b.latitud, b.longitud)
-      );
-    });
+  const filteredUnis = universities.filter(
+    (u) =>
+      u.activa &&
+      (!query ||
+        u.siglas.toLowerCase().includes(query) ||
+        u.nombre.toLowerCase().includes(query) ||
+        u.ciudad.toLowerCase().includes(query) ||
+        u.nombreYCampus.toLowerCase().includes(query))
+  );
 
   const renderUniversitySearchDropdown = () => (
     <View style={styles.uniSearchContainer}>
-      <View style={styles.searchWrap}>
-        <Icon name="search" size={18} color={colors.slate} />
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Busca tu universidad por siglas, nombre o ciudad..."
-          placeholderTextColor="#94a3b8"
-          maxLength={100}
-          value={searchUni}
-          onFocus={() => setUniDropdownOpen(true)}
-          onPressIn={() => setUniDropdownOpen(true)}
-          onChangeText={(v) => {
-            setSearchUni(v.slice(0, 100));
-            setUniDropdownOpen(true);
-          }}
+      <View
+        style={[
+          styles.searchWrap,
+          showNoCampusAiSearch ? styles.searchWrapAiActive : null,
+        ]}
+      >
+        <Icon
+          name="search"
+          size={18}
+          color={showNoCampusAiSearch ? colors.mintDark : colors.slate}
         />
-        {searchUni.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Limpiar búsqueda de universidad"
-            onPress={() => {
-              setSearchUni("");
-              setUniDropdownOpen(true);
-            }}
-            style={styles.clearSearchBtn}
-          >
-            <Icon name="x" size={14} color={colors.slate600} />
-          </Pressable>
-        ) : null}
+        {showNoCampusAiSearch ? (
+          <>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Ej. cuarto cerca, máx $4,000..."
+              placeholderTextColor="#94a3b8"
+              maxLength={300}
+              value={aiQuery}
+              returnKeyType="search"
+              onSubmitEditing={() => void handleAiSearch()}
+              onChangeText={(text) => {
+                setAiQuery(text.slice(0, 300));
+                if (aiError) setAiError(null);
+              }}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Buscar con IA"
+              disabled={aiLoading}
+              onPress={() => void handleAiSearch()}
+              style={[styles.uniAiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
+            >
+              {aiLoading ? (
+                <ActivityIndicator size="small" color={colors.white} />
+              ) : (
+                <Text style={styles.uniAiSearchBtnText}>Buscar</Text>
+              )}
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Volver a búsqueda de universidades"
+              onPress={() => {
+                setShowNoCampusAiSearch(false);
+                clearAiSearch();
+                setUniDropdownOpen(true);
+              }}
+              style={[styles.uniAiToggleChip, styles.uniAiToggleChipActive]}
+            >
+              <Icon name="search" size={12} color={colors.white} />
+              <Text style={[styles.uniAiToggleChipText, styles.uniAiToggleChipTextActive]}>
+                IA
+              </Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Busca tu universidad por siglas, nombre o ciudad..."
+              placeholderTextColor="#94a3b8"
+              maxLength={100}
+              value={searchUni}
+              onFocus={() => setUniDropdownOpen(true)}
+              onPressIn={() => setUniDropdownOpen(true)}
+              onBlur={() => setUniDropdownOpen(false)}
+              onChangeText={(v) => {
+                setSearchUni(v.slice(0, 100));
+                setUniDropdownOpen(true);
+              }}
+            />
+            {searchUni.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Limpiar búsqueda de universidad"
+                onPress={() => {
+                  setSearchUni("");
+                  setUniDropdownOpen(true);
+                }}
+                style={styles.clearSearchBtn}
+              >
+                <Icon name="x" size={14} color={colors.slate600} />
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Activar búsqueda con IA"
+              onPress={() => {
+                setShowNoCampusAiSearch(true);
+                setUniDropdownOpen(false);
+                setAiError(null);
+              }}
+              style={styles.uniAiToggleChip}
+            >
+              <Icon name="search" size={12} color={colors.mintDark} />
+              <Text style={styles.uniAiToggleChipText}>IA</Text>
+            </Pressable>
+          </>
+        )}
       </View>
+
+      {showNoCampusAiSearch && aiError ? (
+        <Text style={[styles.aiSearchError, { marginTop: 6 }]}>{aiError}</Text>
+      ) : null}
+      {showNoCampusAiSearch && aiResults !== null && aiResults.length === 0 ? (
+        <View style={{ marginTop: 8 }}>
+          <Note tone="mint" title="Sin coincidencias exactas">
+            0 coincidencias exactas. Intenta con otro texto o elige un campus.
+          </Note>
+        </View>
+      ) : null}
 
       {uniDropdownOpen ? (
         <View style={styles.uniDropdownPanel}>
@@ -1028,18 +1130,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   };
 
   const ensureSelectedUniversity = () => {
-    if (!selectedUniversity) {
-      const firstActive =
-        universities.find((u) => u.activa) ?? universities[0];
-      if (firstActive) {
-        setSelectedUniversity({
-          id: firstActive.id,
-          siglas: firstActive.siglas,
-          nombre: firstActive.nombre,
-          ciudad: firstActive.ciudad,
-        });
-      }
-    }
     setChangingUni(false);
   };
 
@@ -1427,7 +1517,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   };
 
   // Pantalla de Selección de Universidad ("/universidad")
-  if (!isAdmin && (!selectedUniversity || changingUni)) {
+  if (!isAdmin && activeTab === "explorar" && (!selectedUniversity || changingUni)) {
     const previewCampusName =
       selectedUniversity?.nombre ||
       filteredUnis[0]?.nombreYCampus ||
@@ -1462,6 +1552,9 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               ? () => setChangingUni(false)
               : isGuest
                 ? () => {
+                    resetGuestExplorationFilters();
+                    setPreviousUniversity(null);
+                    setShowNoCampusAiSearch(false);
                     setSelectedUniversity(null);
                     setChangingUni(false);
                     navigation.navigate("Welcome");
@@ -1474,25 +1567,21 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           contentContainerStyle={styles.body}
           keyboardShouldPersistTaps="handled"
         >
-          {renderUniversitySearchDropdown()}
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Usar mi ubicación para ver universidades cercanas"
-            disabled={locatingUnis}
-            onPress={handleUseLocationForNearbyUnis}
-            style={styles.nearbyUniBtn}
-          >
-            <Icon name="pin" size={16} color={colors.coralDark} />
-            <Text style={styles.nearbyUniBtnText}>
-              {locatingUnis
-                ? "Buscando universidades cercanas..."
-                : "Usar mi ubicación para ver universidades cercanas"}
-            </Text>
-          </Pressable>
-          {locationHint ? (
-            <Text style={styles.nearbyUniHint}>{locationHint}</Text>
+          {previousUniversity ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Volver a ${previousUniversity.siglas}`}
+              onPress={handleRestorePreviousUniversity}
+              style={styles.restorePrevUniBtn}
+            >
+              <Icon name="arrow" size={15} color={colors.ink} />
+              <Text style={styles.restorePrevUniBtnText}>
+                Volver a {previousUniversity.siglas}
+              </Text>
+            </Pressable>
           ) : null}
+
+          {renderUniversitySearchDropdown()}
 
           <View style={styles.uniMapWrap}>
             <CampusMap
@@ -1613,6 +1702,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 accessibilityRole="button"
                 accessibilityLabel="Volver a bienvenida"
                 onPress={() => {
+                  resetGuestExplorationFilters();
                   setSelectedUniversity(null);
                   setChangingUni(false);
                   navigation.navigate("Welcome");
@@ -1626,6 +1716,9 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 size="sm"
                 full={false}
                 onPress={() => {
+                  resetGuestExplorationFilters();
+                  setSelectedUniversity(null);
+                  setChangingUni(false);
                   sessionStorage.setPendingGuestIntent(null);
                   navigation.navigate("Login");
                 }}
@@ -1658,62 +1751,116 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             </Button>
           </View>
 
-          <View style={{ marginTop: 12 }}>
-            {renderUniversitySearchDropdown()}
-          </View>
-
-          {/* Buscador inteligente en lenguaje natural (IA en servidor) */}
-          <View style={styles.aiSearchCard}>
-            <View style={styles.aiSearchHeader}>
-              <Icon name="search" size={14} color={colors.mintDark} />
-              <Text style={styles.aiSearchLabel}>Buscar alojamiento con IA</Text>
-            </View>
-            <View style={styles.aiSearchRow}>
-              <TextInput
-                style={styles.aiSearchInput}
-                placeholder="Ej. Cuarto individual cerca, máx $4,000, solo mujeres"
-                placeholderTextColor="#94a3b8"
-                maxLength={300}
-                value={aiQuery}
-                returnKeyType="search"
-                onSubmitEditing={() => void handleAiSearch()}
-                onChangeText={(text) => {
-                  setAiQuery(text.slice(0, 300));
-                  if (aiError) setAiError(null);
-                }}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Buscar con IA"
-                disabled={aiLoading}
-                onPress={() => void handleAiSearch()}
-                style={[styles.aiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
+          {/* Buscador único inteligente con IA (al haber universidad seleccionada) */}
+          {(() => {
+            const aiActive =
+              aiInputFocused || aiQuery.trim().length > 0 || aiResults !== null;
+            return (
+              <View
+                style={[
+                  styles.aiSearchCard,
+                  aiActive ? styles.aiSearchCardActive : null,
+                ]}
               >
-                {aiLoading ? (
-                  <ActivityIndicator size="small" color={colors.white} />
-                ) : (
-                  <Text style={styles.aiSearchBtnText}>Buscar</Text>
-                )}
-              </Pressable>
-            </View>
-            {aiError ? (
-              <Text style={styles.aiSearchError}>{aiError}</Text>
-            ) : null}
-            {aiSummary ? (
-              <View style={styles.aiSummaryWrap}>
-                <Note tone="mint" title="Resultado del asistente IA">
-                  {aiSummary}
-                </Note>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={clearAiSearch}
-                  style={styles.aiClearLink}
-                >
-                  <Text style={styles.aiClearLinkText}>Limpiar búsqueda IA</Text>
-                </Pressable>
+                <View style={styles.aiSearchHeader}>
+                  <View style={styles.aiHeaderLeft}>
+                    <Icon
+                      name="search"
+                      size={14}
+                      color={aiActive ? colors.mintDark : colors.slate600}
+                    />
+                    <Text
+                      style={[
+                        styles.aiSearchLabel,
+                        !aiActive ? styles.aiSearchLabelIdle : null,
+                      ]}
+                    >
+                      Buscar alojamiento
+                    </Text>
+                    <View
+                      style={[
+                        styles.aiBadgePill,
+                        aiActive ? styles.aiBadgePillActive : null,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.aiBadgeText,
+                          aiActive ? styles.aiBadgeTextActive : null,
+                        ]}
+                      >
+                        IA
+                      </Text>
+                    </View>
+                  </View>
+                  {aiQuery.trim().length > 0 || aiResults !== null ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Limpiar búsqueda IA"
+                      onPress={clearAiSearch}
+                      style={styles.aiClearLink}
+                    >
+                      <Text style={styles.aiClearLinkText}>Limpiar</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <View style={styles.aiSearchRow}>
+                  <TextInput
+                    style={styles.aiSearchInput}
+                    placeholder="Busca con IA: ej. cuarto cerca, máx $4,000..."
+                    placeholderTextColor="#94a3b8"
+                    maxLength={300}
+                    value={aiQuery}
+                    returnKeyType="search"
+                    onFocus={() => setAiInputFocused(true)}
+                    onBlur={() => setAiInputFocused(false)}
+                    onSubmitEditing={() => void handleAiSearch()}
+                    onChangeText={(text) => {
+                      setAiQuery(text.slice(0, 300));
+                      if (aiError) setAiError(null);
+                    }}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Buscar con IA"
+                    disabled={aiLoading}
+                    onPress={() => void handleAiSearch()}
+                    style={[styles.aiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
+                  >
+                    {aiLoading ? (
+                      <ActivityIndicator size="small" color={colors.white} />
+                    ) : (
+                      <Text style={styles.aiSearchBtnText}>Buscar</Text>
+                    )}
+                  </Pressable>
+                </View>
+                {aiError ? (
+                  <Text style={styles.aiSearchError}>{aiError}</Text>
+                ) : null}
+                {aiResults !== null && aiResults.length === 0 ? (
+                  <View style={styles.aiSummaryWrap}>
+                    <Note tone="mint" title="Sin coincidencias exactas">
+                      {`0 coincidencias exactas. Hay ${filteredListings.length} ${filteredListings.length === 1 ? "alojamiento disponible" : "alojamientos disponibles"} cerca de ${activeUniversity.siglas}.`}
+                    </Note>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      full={false}
+                      onPress={clearAiSearch}
+                    >
+                      Ver opciones disponibles
+                    </Button>
+                  </View>
+                ) : aiSummary ? (
+                  <View style={styles.aiSummaryWrap}>
+                    <Note tone="mint" title="Resultado del asistente IA">
+                      {aiSummary}
+                    </Note>
+                  </View>
+                ) : null}
               </View>
-            ) : null}
-          </View>
+            );
+          })()}
 
           {/* Barra superior Mapa / Lista + Filtros */}
           <View style={styles.exploreControls}>
@@ -1896,11 +2043,19 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             ) : null}
           </View>
 
-          {!explorationFromServer ? (
-            <View style={{ marginBottom: 12 }}>
-              <Note tone="gold">
-                Mostrando espacios de ejemplo · Cuando se aprueben arrendadores reales aparecerán aquí automáticamente.
+          {explorationError ? (
+            <View style={{ marginBottom: 12, gap: 10 }}>
+              <Note tone="danger" title="Error al cargar alojamientos">
+                {explorationError}
               </Note>
+              <Button
+                variant="secondary"
+                size="sm"
+                full={false}
+                onPress={() => void handleRefreshExploration()}
+              >
+                Reintentar
+              </Button>
             </View>
           ) : null}
 
@@ -1913,15 +2068,33 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             </View>
           ) : null}
 
-          {filteredListings.length === 0 && !myMapPin ? (
+          {!explorationError &&
+          displayedListings.length === 0 &&
+          aiResults === null &&
+          !myMapPin &&
+          !isLoadingExploration ? (
             <View style={styles.emptyCard}>
               <Icon name="search" size={28} color={colors.coralDark} />
-              <Text style={styles.emptyTitle}>Sin espacios con estos filtros</Text>
-              <Text style={styles.emptySub}>
-                Prueba ampliando el presupuesto o la distancia para descubrir más opciones cercanas a tu campus.
+              <Text style={styles.emptyTitle}>
+                {activeFilterCount > 0
+                  ? "Sin espacios con estos filtros"
+                  : "Aún no hay espacios publicados en este campus"}
               </Text>
-              <Button size="sm" full={false} onPress={clearFilters}>
-                Limpiar filtros
+              <Text style={styles.emptySub}>
+                {activeFilterCount > 0
+                  ? "Prueba ampliando el presupuesto o la distancia para descubrir más opciones cercanas a tu campus."
+                  : "Puedes cambiar de universidad o reintentar la carga para ver nuevos alojamientos."}
+              </Text>
+              <Button
+                size="sm"
+                full={false}
+                onPress={
+                  activeFilterCount > 0
+                    ? clearFilters
+                    : () => void handleRefreshExploration()
+                }
+              >
+                {activeFilterCount > 0 ? "Limpiar filtros" : "Reintentar"}
               </Button>
             </View>
           ) : viewMode === "mapa" ? (
@@ -1954,17 +2127,23 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     }
                   }}
                 >
-                  {(mapPins.length > 0
-                    ? mapPins.map((pin, idx) => ({
-                        id: pin.id,
-                        price: pin.precioMensualMxn,
-                        pin: latLngToMapPercent(pin.latitud, pin.longitud, idx),
-                      }))
-                    : filteredListings.map((item) => ({
+                  {(aiResults !== null
+                    ? aiResults.map((item) => ({
                         id: item.id,
                         price: item.price,
                         pin: item.pin,
                       }))
+                    : mapPins.length > 0
+                      ? mapPins.map((pin, idx) => ({
+                          id: pin.id,
+                          price: pin.precioMensualMxn,
+                          pin: latLngToMapPercent(pin.latitud, pin.longitud, idx),
+                        }))
+                      : filteredListings.map((item) => ({
+                          id: item.id,
+                          price: item.price,
+                          pin: item.pin,
+                        }))
                   ).map((item, idx) => {
                     const isSelected = selectedPinListing?.id === item.id;
                     return (
@@ -2058,7 +2237,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                   onPress={() => setViewMode("lista")}
                 >
                   <Text style={styles.switchListLink}>
-                    Ver {filteredListings.length} en lista →
+                    Ver {displayedListings.length} en lista →
                   </Text>
                 </Pressable>
               </View>
@@ -2984,12 +3163,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           </View>
 
           <View style={styles.menuCard}>
-            <Row
-              icon="user"
-              title="Editar datos personales"
-              sub="Nombre completo y teléfono de contacto"
-              onPress={() => navigation.navigate("EditProfile")}
-            />
             <Row
               icon="lock"
               title="Cambiar contraseña"
@@ -4244,29 +4417,63 @@ const styles = StyleSheet.create({
     marginTop: 18,
     gap: 8,
   },
-  nearbyUniBtn: {
-    marginTop: 12,
+  restorePrevUniBtn: {
+    alignSelf: "flex-start",
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingVertical: 11,
-    paddingHorizontal: 14,
-    borderRadius: 12,
+    gap: 6,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: colors.soft,
+    backgroundColor: "#fff7df",
   },
-  nearbyUniBtnText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: colors.coralDark,
+  restorePrevUniBtnText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: colors.ink,
   },
-  nearbyUniHint: {
-    marginTop: 6,
+  searchWrapAiActive: {
+    borderColor: colors.mint,
+    backgroundColor: colors.mintSoft,
+  },
+  uniAiToggleChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.mint,
+    backgroundColor: colors.mintSoft,
+  },
+  uniAiToggleChipActive: {
+    backgroundColor: colors.mintDark,
+    borderColor: colors.mintDark,
+  },
+  uniAiToggleChipText: {
+    fontSize: 11.5,
+    fontWeight: "800",
+    color: colors.mintDark,
+  },
+  uniAiToggleChipTextActive: {
+    color: colors.white,
+  },
+  uniAiSearchBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: colors.mintDark,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  uniAiSearchBtnText: {
     fontSize: 12,
-    color: colors.slate,
-    textAlign: "center",
+    fontWeight: "700",
+    color: colors.white,
   },
   uniMapCaption: {
     fontSize: 11.5,
@@ -4991,12 +5198,22 @@ const styles = StyleSheet.create({
     marginTop: 12,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: colors.mint,
-    backgroundColor: colors.mintSoft,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
     padding: 12,
     gap: 8,
   },
+  aiSearchCardActive: {
+    borderColor: colors.mint,
+    backgroundColor: colors.mintSoft,
+  },
   aiSearchHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 6,
+  },
+  aiHeaderLeft: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
@@ -5005,6 +5222,26 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: "700",
     color: colors.mintDark,
+  },
+  aiSearchLabelIdle: {
+    color: colors.inkSoft,
+  },
+  aiBadgePill: {
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    backgroundColor: colors.slate100,
+  },
+  aiBadgePillActive: {
+    backgroundColor: colors.mintDark,
+  },
+  aiBadgeText: {
+    fontSize: 10.5,
+    fontWeight: "800",
+    color: colors.mintDark,
+  },
+  aiBadgeTextActive: {
+    color: colors.white,
   },
   aiSearchRow: {
     flexDirection: "row",

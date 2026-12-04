@@ -72,6 +72,7 @@ export const mockAppDataValue = {
   myMapPin: mockMyMapPin,
   refreshMyMapPin: jest.fn().mockResolvedValue(undefined),
   explorationFromServer: true,
+  explorationError: null as string | null,
   isLoadingExploration: false,
   totalExplorationCount: REFERENCE_LISTINGS.length,
   loadDemoCatalog: jest.fn(),

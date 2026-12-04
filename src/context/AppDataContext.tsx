@@ -271,6 +271,7 @@ interface AppDataContextValue {
   myMapPin: MiPublicacionMapaResponse | null;
   refreshMyMapPin: () => Promise<void>;
   explorationFromServer: boolean;
+  explorationError: string | null;
   isLoadingExploration: boolean;
   totalExplorationCount: number;
   loadDemoCatalog: () => void;
@@ -378,6 +379,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [mapPins, setMapPins] = useState<UnidadMapaResponse[]>([]);
   const [myMapPin, setMyMapPin] = useState<MiPublicacionMapaResponse | null>(null);
   const [explorationFromServer, setExplorationFromServer] = useState(false);
+  const [explorationError, setExplorationError] = useState<string | null>(null);
   const [isLoadingExploration, setIsLoadingExploration] = useState(false);
   const [totalExplorationCount, setTotalExplorationCount] = useState(0);
 
@@ -709,6 +711,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       paraQuien?: "SoloMujeres" | "SoloHombres" | "Mixto";
     }) => {
       setIsLoadingExploration(true);
+      setExplorationError(null);
       try {
         const cleanUniId =
           filtros?.universidadId && UUID_REGEX.test(filtros.universidadId)
@@ -744,19 +747,26 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
               : availableItems.length
           );
           setExplorationFromServer(true);
+          setExplorationError(null);
           return;
         }
         // Si el backend responde 200 OK con [] (sin publicaciones aprobadas aún),
-        // se activan los espacios de ejemplo (REFERENCE_LISTINGS) para exploración y mapa.
-        setServerListings([]);
-        setMapPins(Array.isArray(pins) && pins.length > 0 ? pins : []);
-        setTotalExplorationCount(REFERENCE_LISTINGS.length);
-        setExplorationFromServer(false);
-      } catch {
+        // se muestra estado vacío real en lugar de anuncios ficticios.
         setServerListings([]);
         setMapPins([]);
-        setTotalExplorationCount(REFERENCE_LISTINGS.length);
+        setTotalExplorationCount(0);
+        setExplorationFromServer(true);
+        setExplorationError(null);
+      } catch (error) {
+        setServerListings([]);
+        setMapPins([]);
+        setTotalExplorationCount(0);
         setExplorationFromServer(false);
+        setExplorationError(
+          error instanceof ApiClientError
+            ? error.detail || error.message
+            : "No pudimos cargar los alojamientos cercanos. Revisa tu conexión."
+        );
       } finally {
         setIsLoadingExploration(false);
       }
@@ -1092,7 +1102,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ]);
 
   const combinedListings = [
-    ...(explorationFromServer ? serverListings : REFERENCE_LISTINGS),
+    ...serverListings,
     ...publishedListings,
   ];
 
@@ -1120,6 +1130,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         myMapPin,
         refreshMyMapPin,
         explorationFromServer,
+        explorationError,
         isLoadingExploration,
         totalExplorationCount,
         loadDemoCatalog,

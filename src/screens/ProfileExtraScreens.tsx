@@ -26,7 +26,6 @@ import { useAuth } from "../context/AuthContext";
 import {
   evaluatePasswordRules,
   MAX_PASSWORD_LENGTH,
-  sanitizePhoneMX,
 } from "../data/listingsCatalog";
 import {
   ApiError,
@@ -225,118 +224,6 @@ export const AdminUniversitiesScreen: React.FC<AdminUniversitiesProps> = ({
             </View>
           ))}
         </View>
-      </ScrollView>
-    </View>
-  );
-};
-
-/**
- * Pantalla Editar Datos Personales ("/editar-perfil" en Figma/src/App.tsx líneas 5163-5215).
- */
-type EditProfileProps = NativeStackScreenProps<RootStackParamList, "EditProfile">;
-
-export const EditProfileScreen: React.FC<EditProfileProps> = ({ navigation }) => {
-  const { userEmail } = useAuth();
-  const { profile, phone, updateLocalProfile } = useAppData();
-
-  const [fullName] = useState(profile?.nombreCompleto ?? "");
-  const [phoneInput, setPhoneInput] = useState(phone);
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const handleSave = () => {
-    setErrorMsg(null);
-    const cleanPhone = sanitizePhoneMX(phoneInput);
-    if (phoneInput.trim().length > 0 && cleanPhone.length !== 10) {
-      setErrorMsg("Ingresa un teléfono válido de 10 dígitos o déjalo vacío.");
-      return;
-    }
-    setErrorMsg(null);
-    updateLocalProfile({
-      telefono: cleanPhone,
-    });
-    setPhoneInput(cleanPhone);
-    setSavedNotice(
-      "Teléfono guardado solo en esta sesión local. El servidor aún no cuenta con edición remota de perfil, por lo que no se sincroniza con otros usuarios ni tras cerrar sesión."
-    );
-  };
-
-  return (
-    <View style={styles.screen}>
-      <PageHeader
-        title="Editar datos personales"
-        subtitle="Consulta tu titularidad y teléfono de referencia local"
-        onBack={() => navigation.goBack()}
-      />
-      <ScrollView
-        style={styles.flex}
-        contentContainerStyle={styles.body}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View style={styles.mb14}>
-          <Note tone="gold" title="Datos de cuenta administrados en servidor">
-            Tu nombre y correo provienen de tu registro en UniHome (el backend actual no expone edición directa de perfil ni teléfono). El teléfono que captures aquí se usa únicamente como referencia local durante esta sesión.
-          </Note>
-        </View>
-
-        <Field
-          label="Nombre completo"
-          hint="Registrado en el servidor. Si requieres corrección, solicítala a soporte/administración."
-        >
-          <TextInput
-            style={[inputStyle(false), styles.disabledInput]}
-            value={fullName}
-            editable={false}
-          />
-        </Field>
-
-        <Field
-          label="Correo electrónico"
-          hint="El correo con el que te registraste no se modifica desde este formulario."
-        >
-          <TextInput
-            style={[inputStyle(false), styles.disabledInput]}
-            value={profile?.correo ?? userEmail ?? ""}
-            editable={false}
-          />
-        </Field>
-
-        <Field
-          label="Teléfono de contacto (opcional)"
-          hint={`10 dígitos sin espacios (${phoneInput.length}/10). Solo se comparte al confirmar una visita.`}
-        >
-          <TextInput
-            style={inputStyle(false)}
-            keyboardType="phone-pad"
-            placeholder="Ej. 7731234567"
-            placeholderTextColor="#94a3b8"
-            maxLength={10}
-            value={phoneInput}
-            onChangeText={(value) => {
-              setPhoneInput(sanitizePhoneMX(value));
-              setErrorMsg(null);
-            }}
-          />
-        </Field>
-
-        {errorMsg ? (
-          <View style={styles.mb14}>
-            <Note tone="coral">{errorMsg}</Note>
-          </View>
-        ) : null}
-
-        {savedNotice ? (
-          <View style={styles.mb14}>
-            <Note tone="mint">{savedNotice}</Note>
-          </View>
-        ) : null}
-
-        <Button
-          onPress={handleSave}
-          icon={<Icon name="check" size={16} color={colors.white} />}
-        >
-          Guardar cambios
-        </Button>
       </ScrollView>
     </View>
   );

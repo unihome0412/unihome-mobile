@@ -5,6 +5,7 @@ import { LoginScreen } from "../../src/screens/LoginScreen";
 import { RegisterScreen } from "../../src/screens/RegisterScreen";
 import { FirstEntryScreen } from "../../src/screens/FirstEntryScreens";
 import { ListingDetailScreen } from "../../src/screens/ListingDetailScreens";
+import { authApi } from "../../src/services/authApi";
 import { sessionStorage } from "../../src/services/sessionStorage";
 import { mockAppDataValue, mockAuthValue, mockProfile } from "./mock-context";
 import { createMockNavigation, createMockRoute } from "./test-helpers";
@@ -163,24 +164,36 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     expect(mockCurrentAuth.setSelectedUniversity).toHaveBeenCalledWith(null);
     const afterChangeText = collectAllText(tree!);
     expect(afterChangeText).toContain("¿Dónde vas a estudiar?");
-    expect(afterChangeText).toContain(
+    expect(afterChangeText).not.toContain(
       "Usar mi ubicación para ver universidades cercanas"
     );
+    expect(afterChangeText).not.toContain("Buscar con IA sin elegir campus");
 
-    const nearbyBtn = tree!.root.findAll(
+    // El chip IA integrado funciona también en modo invitado
+    const aiToggleBtn = tree!.root.findAll(
       (n) =>
         typeof n.props?.onPress === "function" &&
-        n.props?.accessibilityLabel ===
-          "Usar mi ubicación para ver universidades cercanas"
+        n.props?.accessibilityLabel === "Activar búsqueda con IA"
     );
-    expect(nearbyBtn.length).toBeGreaterThan(0);
+    expect(aiToggleBtn.length).toBeGreaterThan(0);
     act(() => {
-      nearbyBtn[0].props.onPress();
+      aiToggleBtn[0].props.onPress();
     });
-    const afterNearbyText = collectAllText(tree!);
-    expect(afterNearbyText).toContain(
-      "La ubicación no está disponible aquí. Busca tu universidad por nombre, siglas o ciudad."
+    expect(
+      tree!.root.findAll(
+        (n) => n.props?.placeholder === "Ej. cuarto cerca, máx $4,000..."
+      ).length
+    ).toBeGreaterThan(0);
+
+    const backToUniBtn = tree!.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityLabel === "Volver a búsqueda de universidades"
     );
+    expect(backToUniBtn.length).toBeGreaterThan(0);
+    act(() => {
+      backToUniBtn[0].props.onPress();
+    });
     expect(
       tree!.root.findAll(
         (n) =>
@@ -507,6 +520,276 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
 
     act(() => {
       remountTree.unmount();
+    });
+  });
+
+  test("Explorar con universidad seleccionada muestra un único buscador IA, sincroniza Mapa/Lista en 0 resultados y limpia con 'Ver opciones disponibles'", async () => {
+    mockCurrentAuth = {
+      ...mockAuthValue,
+      status: "ConSesion",
+      userEmail: "est@uttt.edu.mx",
+      selectedUniversity: mockAuthValue.selectedUniversity,
+    };
+
+    const aiSpy = jest.spyOn(authApi, "buscarConIa").mockResolvedValueOnce({
+      resumen: "Sin coincidencias",
+      filtrosAplicados: {
+        universidadId: mockAuthValue.selectedUniversity.id,
+        universidadNombre: "UTTT",
+        distanciaMaxKm: null,
+        precioMaxMxn: null,
+        soloIndividual: null,
+        paraQuien: null,
+      },
+      resultados: [],
+      total: 0,
+    });
+
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(
+        <FirstEntryScreen
+          navigation={createMockNavigation<"FirstEntry">()}
+          route={createMockRoute("FirstEntry", undefined)}
+        />
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Oculta el buscador redundante de universidad cuando ya hay campus elegido
+    expect(
+      tree.root.findAll(
+        (n) =>
+          n.props?.placeholder ===
+          "Busca tu universidad por siglas, nombre o ciudad..."
+      )
+    ).toHaveLength(0);
+
+    const aiInput = tree.root.find(
+      (n) =>
+        n.props?.placeholder ===
+        "Busca con IA: ej. cuarto cerca, máx $4,000..."
+    );
+    act(() => {
+      aiInput.props.onChangeText("solo hombres");
+    });
+
+    const searchAiBtn = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityLabel === "Buscar con IA"
+    );
+    expect(searchAiBtn.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      await searchAiBtn[0].props.onPress();
+    });
+
+    expect(aiSpy).toHaveBeenCalledTimes(1);
+
+    const afterZeroText = collectAllText(tree);
+    expect(afterZeroText).toContain("Lista (0)");
+    expect(afterZeroText).toContain("0 coincidencias exactas.");
+    expect(afterZeroText).toContain("Ver opciones disponibles");
+
+    // En modo mapa con 0 resultados IA no deben mostrarse pines de precios del catálogo
+    const mapTab = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.findAll((c) => c.props?.children === "Mapa").length > 0
+    );
+    act(() => {
+      mapTab[mapTab.length - 1].props.onPress();
+    });
+    const mapPinsAfterZero = tree.root.findAll(
+      (n) =>
+        typeof n.props?.children === "string" &&
+        /^\$\d/.test(n.props.children)
+    );
+    expect(mapPinsAfterZero).toHaveLength(0);
+
+    // Tocar "Ver opciones disponibles" restaura el catálogo
+    const restoreBtn = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.findAll((c) => c.props?.children === "Ver opciones disponibles")
+          .length > 0
+    );
+    expect(restoreBtn.length).toBeGreaterThan(0);
+    act(() => {
+      restoreBtn[restoreBtn.length - 1].props.onPress();
+    });
+
+    expect(collectAllText(tree)).not.toContain("0 coincidencias exactas.");
+
+    aiSpy.mockRestore();
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  test("Cambiar de pestaña tras pulsar Cambiar NO autoselecciona UTTT y muestra ¿Dónde vas a estudiar? al volver a Explorar", async () => {
+    const mockSetUni = jest.fn();
+    await sessionStorage.markUniversityClearedByUser("est-tab@uttt.edu.mx");
+    mockCurrentAuth = {
+      ...mockAuthValue,
+      status: "ConSesion",
+      userEmail: "est-tab@uttt.edu.mx",
+      selectedUniversity: null,
+      setSelectedUniversity: mockSetUni,
+    };
+
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(
+        <FirstEntryScreen
+          navigation={createMockNavigation<"FirstEntry">()}
+          route={createMockRoute("FirstEntry", undefined)}
+        />
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(collectAllText(tree)).toContain("¿Dónde vas a estudiar?");
+
+    const perfilTab = tree.root.findAll(
+      (n) =>
+        n.props?.accessibilityRole === "tab" &&
+        n.findAll((c) => c.props?.children === "Perfil").length > 0
+    );
+    expect(perfilTab.length).toBeGreaterThan(0);
+    act(() => {
+      perfilTab[0].props.onPress();
+    });
+
+    expect(mockSetUni).not.toHaveBeenCalled();
+
+    const explorarTab = tree.root.findAll(
+      (n) =>
+        n.props?.accessibilityRole === "tab" &&
+        n.findAll((c) => c.props?.children === "Explorar").length > 0
+    );
+    expect(explorarTab.length).toBeGreaterThan(0);
+    act(() => {
+      explorarTab[0].props.onPress();
+    });
+
+    expect(mockSetUni).not.toHaveBeenCalled();
+    expect(collectAllText(tree)).toContain("¿Dónde vas a estudiar?");
+
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  test("Al tocar Cambiar aparece 'Volver a [SIGLAS]' para restaurar y 'Buscar con IA sin elegir campus' selecciona el campus inferido", async () => {
+    const mockSetUni = jest.fn();
+    mockCurrentAuth = {
+      ...mockAuthValue,
+      status: "ConSesion",
+      userEmail: "est-restore@uttt.edu.mx",
+      selectedUniversity: mockAuthValue.selectedUniversity,
+      setSelectedUniversity: mockSetUni,
+    };
+
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(
+        <FirstEntryScreen
+          navigation={createMockNavigation<"FirstEntry">()}
+          route={createMockRoute("FirstEntry", undefined)}
+        />
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const changeBtns = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.findAll((c) => c.props?.children === "Cambiar").length > 0
+    );
+    act(() => {
+      changeBtns[changeBtns.length - 1].props.onPress();
+    });
+
+    const restorePrevBtn = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityLabel ===
+          `Volver a ${mockAuthValue.selectedUniversity.siglas}`
+    );
+    expect(restorePrevBtn.length).toBeGreaterThan(0);
+
+    // 1. Restaurar la universidad previa con Volver a [SIGLAS]
+    mockSetUni.mockClear();
+    act(() => {
+      restorePrevBtn[0].props.onPress();
+    });
+    expect(mockSetUni).toHaveBeenCalledWith(mockAuthValue.selectedUniversity);
+
+    // 2. Tocar Cambiar de nuevo y probar acceso compacto de búsqueda IA sin elegir campus
+    const changeAgainBtns = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.findAll((c) => c.props?.children === "Cambiar").length > 0
+    );
+    act(() => {
+      changeAgainBtns[changeAgainBtns.length - 1].props.onPress();
+    });
+
+    const openNoCampusAiBtn = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityLabel === "Activar búsqueda con IA"
+    );
+    expect(openNoCampusAiBtn.length).toBeGreaterThan(0);
+    act(() => {
+      openNoCampusAiBtn[0].props.onPress();
+    });
+
+    const aiSpy = jest.spyOn(authApi, "buscarConIa").mockResolvedValueOnce({
+      resumen: "1 cuarto cerca de BUAP",
+      filtrosAplicados: {
+        universidadId: mockAppDataValue.universities[1].id,
+        universidadNombre: "BUAP",
+        distanciaMaxKm: 2,
+        precioMaxMxn: 4000,
+        soloIndividual: true,
+        paraQuien: null,
+      },
+      resultados: [],
+      total: 0,
+    });
+
+    const aiInput = tree.root.find(
+      (n) => n.props?.placeholder === "Ej. cuarto cerca, máx $4,000..."
+    );
+    act(() => {
+      aiInput.props.onChangeText("cuarto cerca de BUAP");
+    });
+
+    const searchAiBtn = tree.root.findAll(
+      (n) =>
+        typeof n.props?.onPress === "function" &&
+        n.props?.accessibilityLabel === "Buscar con IA"
+    );
+    await act(async () => {
+      await searchAiBtn[0].props.onPress();
+    });
+
+    expect(aiSpy).toHaveBeenCalledWith({
+      consulta: "cuarto cerca de BUAP",
+      universidadId: null,
+      page: 1,
+      pageSize: 10,
+    });
+    expect(mockSetUni).toHaveBeenCalledWith(
+      expect.objectContaining({ id: mockAppDataValue.universities[1].id })
+    );
+
+    aiSpy.mockRestore();
+    act(() => {
+      tree.unmount();
     });
   });
 });

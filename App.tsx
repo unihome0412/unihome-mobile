@@ -47,7 +47,6 @@ import {
   AdminVerificationDetailScreen,
   AdminVerificationListScreen,
   ChangePasswordScreen,
-  EditProfileScreen,
   HelpSupportScreen,
   PreferencesScreen,
 } from "./src/screens/ProfileExtraScreens";
@@ -143,7 +142,6 @@ export type RootStackParamList = {
   AdminVerificationDetail: {
     expedienteId: string;
   };
-  EditProfile: undefined;
   ChangePassword: undefined;
   Preferences: undefined;
   HelpSupport: undefined;
@@ -281,10 +279,16 @@ const AppNavigator: React.FC = () => {
   const pendingPushTargetRef = useRef<PushNavigationTarget | null>(null);
 
   useEffect(() => {
-    if (!isAuthenticated || process.env.NODE_ENV === "test") {
+    if (status !== "ConSesion" || process.env.NODE_ENV === "test") {
       return;
     }
     void registerDevicePushToken();
+  }, [status]);
+
+  useEffect(() => {
+    if (!isAuthenticated || process.env.NODE_ENV === "test") {
+      return;
+    }
 
     if (pendingPushTargetRef.current && navigationRef.isReady()) {
       const queued = pendingPushTargetRef.current;
@@ -382,7 +386,6 @@ const AppNavigator: React.FC = () => {
               name="AdminVerificationDetail"
               component={AdminVerificationDetailScreen}
             />
-            <Stack.Screen name="EditProfile" component={EditProfileScreen} />
             <Stack.Screen name="ChangePassword" component={ChangePasswordScreen} />
             <Stack.Screen
               name="Preferences"

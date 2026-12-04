@@ -28,6 +28,12 @@ import {
   isSameAccountId,
   sessionStorage,
 } from "../services/sessionStorage";
+import {
+  getPushDiagnostics,
+  registerDevicePushToken,
+  subscribePushDiagnostics,
+  type PushDiagnostics,
+} from "../services/pushNotifications";
 import { colors, fonts } from "../theme/tokens";
 import { RootStackParamList } from "../../App";
 
@@ -765,7 +771,29 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({ navigation }
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const isDevMode = typeof __DEV__ !== "undefined" && __DEV__;
+  const [pushDiag, setPushDiag] = useState<PushDiagnostics>(() => getPushDiagnostics());
+  const [copiedPushToken, setCopiedPushToken] = useState(false);
   const isAdmin = isAdminToken(sessionStorage.getAccessToken());
+
+  useEffect(() => {
+    if (!isDevMode) return;
+    return subscribePushDiagnostics((nextDiag) => {
+      setPushDiag(nextDiag);
+    });
+  }, [isDevMode]);
+
+  const handleCopyPushToken = async () => {
+    if (!pushDiag.token) return;
+    await Clipboard.setStringAsync(pushDiag.token);
+    setCopiedPushToken(true);
+    setTimeout(() => setCopiedPushToken(false), 2000);
+  };
+
+  const handleRetryPushRegister = async () => {
+    await registerDevicePushToken();
+    setPushDiag(getPushDiagnostics());
+  };
 
   const loadNotifications = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -1039,6 +1067,58 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({ navigation }
             })}
           </View>
         )}
+
+        {isDevMode ? (
+          <View style={styles.pushDiagCard}>
+            <View style={styles.pushDiagHeader}>
+              <Icon name="bell" size={14} color={colors.slate700} />
+              <Text style={styles.pushDiagTitle}>Diagnóstico Push (DEV)</Text>
+            </View>
+            <Text style={styles.pushDiagLine}>
+              Estado: {pushDiag.status}
+              {pushDiag.httpStatus !== null ? ` · HTTP ${pushDiag.httpStatus}` : ""}
+            </Text>
+            <Text style={styles.pushDiagLine} selectable>
+              Token: {pushDiag.token ?? "Sin token aún"}
+            </Text>
+            {pushDiag.error ? (
+              <Text style={styles.pushDiagError} selectable>
+                Detalle: {pushDiag.error}
+              </Text>
+            ) : null}
+            <View style={styles.pushDiagActions}>
+              {pushDiag.token ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Copiar ExpoPushToken"
+                  onPress={() => void handleCopyPushToken()}
+                  style={({ pressed }) => [
+                    styles.pushDiagBtn,
+                    pressed ? styles.notifCardPressed : null,
+                  ]}
+                >
+                  {copiedPushToken ? (
+                    <Icon name="check" size={13} color={colors.mintDark} />
+                  ) : null}
+                  <Text style={styles.pushDiagBtnText}>
+                    {copiedPushToken ? "Token copiado" : "Copiar token"}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Reintentar registro push"
+                onPress={() => void handleRetryPushRegister()}
+                style={({ pressed }) => [
+                  styles.pushDiagBtn,
+                  pressed ? styles.notifCardPressed : null,
+                ]}
+              >
+                <Text style={styles.pushDiagBtnText}>Reintentar registro</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -1338,5 +1418,55 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: colors.ink,
     flexShrink: 1,
+  },
+  pushDiagCard: {
+    marginTop: 18,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: colors.slate100,
+    borderWidth: 1,
+    borderColor: colors.slate200,
+    gap: 4,
+  },
+  pushDiagHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 2,
+  },
+  pushDiagTitle: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: colors.slate700,
+  },
+  pushDiagLine: {
+    fontSize: 11.5,
+    color: colors.slate600,
+  },
+  pushDiagError: {
+    fontSize: 11.5,
+    color: colors.coralDark,
+  },
+  pushDiagActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 6,
+  },
+  pushDiagBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.slate200,
+  },
+  pushDiagBtnText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: colors.ink,
   },
 });
