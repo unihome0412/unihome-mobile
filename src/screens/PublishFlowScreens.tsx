@@ -1962,6 +1962,8 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           comprobante: data.documentosRecibidos.comprobante,
           autoCompletada: data.revisionAutomaticaCompletada,
           decisionPendiente: data.decisionPendiente,
+          motivo: data.decision?.motivo ?? null,
+          fechaDecision: data.decision?.fecha ?? null,
         });
         setExpediente(data);
         if (data.estado === "EnRevision" && data.decisionPendiente) {
@@ -2026,6 +2028,12 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           return;
         }
         if (exp?.estado === "Rechazado") {
+          console.warn("[MlPoll] expediente rechazado", {
+            estado: exp.estado,
+            ine: exp.documentosRecibidos.ine,
+            comprobante: exp.documentosRecibidos.comprobante,
+            motivo: exp.decision?.motivo ?? null,
+          });
           setMlReviewActive(false);
           setMlPollTimedOut(false);
           setSubmittedPublication(null);
@@ -2120,6 +2128,16 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           archivo: picked,
           nombreArchivoOriginal: picked.name,
         });
+        console.info("[VerifyINE] uploaded", {
+          archivo: picked.name,
+          mimeType: picked.type,
+          estado: updated.estado,
+          ine: updated.documentosRecibidos.ine,
+          comprobante: updated.documentosRecibidos.comprobante,
+          autoCompletada: updated.revisionAutomaticaCompletada,
+          decisionPendiente: updated.decisionPendiente,
+          motivo: updated.decision?.motivo ?? null,
+        });
         setExpediente(updated);
         setSuccessNotice(
           `Identificación oficial (${picked.name}) recibida y cifrada correctamente.`
@@ -2129,6 +2147,16 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
         const updated = await authApi.subirComprobanteExpediente({
           archivo: picked,
           nombreArchivoOriginal: picked.name,
+        });
+        console.info("[VerifyComprobante] uploaded", {
+          archivo: picked.name,
+          mimeType: picked.type,
+          estado: updated.estado,
+          ine: updated.documentosRecibidos.ine,
+          comprobante: updated.documentosRecibidos.comprobante,
+          autoCompletada: updated.revisionAutomaticaCompletada,
+          decisionPendiente: updated.decisionPendiente,
+          motivo: updated.decision?.motivo ?? null,
         });
         setExpediente(updated);
         setSuccessNotice(
@@ -2182,6 +2210,12 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
         setSubmittedPublication(null);
         const latestExp = await authApi.obtenerMiExpediente().catch(() => null);
         if (latestExp) {
+          console.warn("[SubmitPublication] expediente rechazado", {
+            estado: latestExp.estado,
+            ine: latestExp.documentosRecibidos.ine,
+            comprobante: latestExp.documentosRecibidos.comprobante,
+            motivo: latestExp.decision?.motivo ?? null,
+          });
           setExpediente(latestExp);
         }
         setErrorMsg(
@@ -2205,6 +2239,14 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
         });
         const refreshed = await authApi.obtenerMiExpediente().catch(() => null);
         if (refreshed) {
+          console.warn("[SubmitPublication] expediente tras error", {
+            estado: refreshed.estado,
+            ine: refreshed.documentosRecibidos.ine,
+            comprobante: refreshed.documentosRecibidos.comprobante,
+            autoCompletada: refreshed.revisionAutomaticaCompletada,
+            decisionPendiente: refreshed.decisionPendiente,
+            motivo: refreshed.decision?.motivo ?? null,
+          });
           setExpediente(refreshed);
           if (refreshed.estado === "Rechazado" && refreshed.decision?.motivo) {
             setErrorMsg(refreshed.decision.motivo);
