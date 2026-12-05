@@ -171,8 +171,69 @@ export async function resolveUploadableFiles(
 }
 
 const MAX_VERIFICATION_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_UNIT_PHOTO_BYTES = 5 * 1024 * 1024;
+const MAX_UNIT_PHOTOS = 10;
 const ML_REVIEW_TIMEOUT_SECONDS = 180;
 const ML_POLL_INTERVAL_MS = 5000;
+
+async function pickUnitPhotosFromDevice(
+  source: "camera" | "gallery",
+  remainingSlots: number
+): Promise<string[]> {
+  if (remainingSlots <= 0) {
+    throw new Error(`Ya alcanzaste el máximo de ${MAX_UNIT_PHOTOS} fotografías.`);
+  }
+
+  if (source === "camera") {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error(
+        "Necesitamos permiso de cámara para tomar fotografías de tu espacio."
+      );
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ["images"],
+      quality: 0.8,
+    });
+    if (result.canceled || !result.assets?.length) {
+      return [];
+    }
+    const asset = result.assets[0];
+    if (asset.fileSize && asset.fileSize > MAX_UNIT_PHOTO_BYTES) {
+      throw new Error(
+        "La fotografía supera el límite de 5 MB. Intenta con una imagen más ligera."
+      );
+    }
+    return [asset.uri];
+  }
+
+  const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!perm.granted) {
+    throw new Error(
+      "Necesitamos permiso para acceder a tu galería y elegir fotos del espacio."
+    );
+  }
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["images"],
+    allowsMultipleSelection: true,
+    selectionLimit: remainingSlots,
+    quality: 0.8,
+  });
+  if (result.canceled || !result.assets?.length) {
+    return [];
+  }
+
+  const validUris: string[] = [];
+  for (const asset of result.assets.slice(0, remainingSlots)) {
+    if (asset.fileSize && asset.fileSize > MAX_UNIT_PHOTO_BYTES) {
+      throw new Error(
+        "Una de las fotografías seleccionadas supera el límite de 5 MB."
+      );
+    }
+    validUris.push(asset.uri);
+  }
+  return validUris;
+}
 
 export type VerificationPickerSource = "camera" | "gallery" | "document";
 
@@ -1053,20 +1114,33 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
   };
 
   const handleUseSamplePhotos = () => {
+    setErrorMsg(null);
     setDraftUnit((prev) => ({
       ...prev,
       photos: [...DEFAULT_PHOTOS],
     }));
   };
 
-  const handleAddSamplePhoto = () => {
-    setDraftUnit((prev) => {
-      if (prev.photos.length >= 10) {
-        return prev;
-      }
-      const nextPhoto = DEFAULT_PHOTOS[prev.photos.length % DEFAULT_PHOTOS.length];
-      return { ...prev, photos: [...prev.photos, nextPhoto] };
-    });
+  const handlePickUnitPhotos = async (source: "camera" | "gallery") => {
+    setErrorMsg(null);
+    const remaining = MAX_UNIT_PHOTOS - draftUnit.photos.length;
+    try {
+      const picked = await pickUnitPhotosFromDevice(source, remaining);
+      if (picked.length === 0) return;
+      console.info("[PublishUnit:pickPhotos]", {
+        source,
+        added: picked.length,
+        totalAfter: Math.min(MAX_UNIT_PHOTOS, draftUnit.photos.length + picked.length),
+      });
+      setDraftUnit((prev) => ({
+        ...prev,
+        photos: [...prev.photos, ...picked].slice(0, MAX_UNIT_PHOTOS),
+      }));
+    } catch (err) {
+      console.warn("[PublishUnit:pickPhotos] failed", { source }, err);
+      const raw = err instanceof Error ? err.message : String(err);
+      setErrorMsg(raw);
+    }
   };
 
   const movePhoto = (index: number, delta: -1 | 1) => {
@@ -1179,6 +1253,11 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
       firstUploadUri = uploadFiles[0]?.uri?.slice(0, 48) ?? "none";
 
       currentStep = "subirFotosUnidad";
+      console.info("[PublishUnit:subirFotosUnidad]", {
+        unitId,
+        photoCount: uploadFiles.length,
+        firstType: uploadFiles[0]?.type ?? "none",
+      });
       await authApi.subirFotosUnidad(unitId, uploadFiles);
 
       currentStep = "actualizarZonaReglas";
@@ -1195,15 +1274,11 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
       navigation.navigate("PublishServices");
     } catch (err) {
       console.warn(`[PublishUnit:${currentStep}]`, { firstUploadUri }, err);
-      const uriHint = firstUploadUri ? ` · uri=${firstUploadUri}` : "";
       if (err instanceof ApiError) {
-        setErrorMsg(
-          `[${currentStep} · HTTP ${err.status}] ${err.detail || err.message}${uriHint}`
-        );
+        setErrorMsg(err.detail || err.message);
       } else {
-        const raw = err instanceof Error ? err.message : String(err);
         setErrorMsg(
-          `[${currentStep}] No pudimos registrar el espacio o subir las fotografías (${raw}${uriHint}).`
+          "No pudimos registrar el espacio o subir las fotografías. Verifica tus imágenes e inténtalo de nuevo."
         );
       }
     } finally {
@@ -1443,26 +1518,36 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
 
         <Field
           label="Fotografías del espacio"
-          hint="La primera foto será la portada. Puedes reordenarlas con las flechas."
+          hint="Sube fotos reales desde tu teléfono (JPG/PNG, máx. 5 MB c/u, hasta 10). Se validan automáticamente para mantener contenido apto."
         >
           <View style={styles.photoActionsRow}>
             <Button
               size="sm"
-              variant="secondary"
+              variant="primary"
               full={false}
-              onPress={handleUseSamplePhotos}
-              icon={<Icon name="camera" size={14} color={colors.ink} />}
+              disabled={draftUnit.photos.length >= MAX_UNIT_PHOTOS}
+              onPress={() => void handlePickUnitPhotos("gallery")}
+              icon={<Icon name="plus" size={14} color={colors.white} />}
             >
-              Usar 3 fotos de ejemplo
+              Elegir de galería
             </Button>
             <Button
               size="sm"
               variant="secondary"
               full={false}
-              onPress={handleAddSamplePhoto}
-              icon={<Icon name="plus" size={14} color={colors.ink} />}
+              disabled={draftUnit.photos.length >= MAX_UNIT_PHOTOS}
+              onPress={() => void handlePickUnitPhotos("camera")}
+              icon={<Icon name="camera" size={14} color={colors.ink} />}
             >
-              Agregar foto
+              Tomar foto
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              full={false}
+              onPress={handleUseSamplePhotos}
+            >
+              Ejemplos
             </Button>
           </View>
 
@@ -1871,11 +1956,20 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
       .obtenerMiExpediente()
       .then((data) => {
         if (!active) return;
+        console.info("[VerifyMount:obtenerMiExpediente]", {
+          estado: data.estado,
+          ine: data.documentosRecibidos.ine,
+          comprobante: data.documentosRecibidos.comprobante,
+          autoCompletada: data.revisionAutomaticaCompletada,
+          decisionPendiente: data.decisionPendiente,
+        });
         setExpediente(data);
-        if (data.estado === "EnRevision" && !data.revisionAutomaticaCompletada) {
+        if (data.estado === "EnRevision" && data.decisionPendiente) {
           setMlReviewActive(true);
           setMlRemainingSeconds(computeRemainingMlSeconds(data.fechaSolicitud));
           setMlPollTimedOut(false);
+        } else if (data.estado === "Rechazado" && data.decision?.motivo) {
+          setErrorMsg(data.decision.motivo);
         }
       })
       .catch((err) => {
@@ -1942,6 +2036,27 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           return;
         }
         if (isFinalFallbackCheck) {
+          // Margen de 4 s por desfase leve entre reloj del teléfono y servidor Azure
+          await new Promise((resolve) => setTimeout(resolve, 4000));
+          if (!active) return;
+          const graceExp = await authApi.obtenerMiExpediente().catch(() => null);
+          if (!active) return;
+          if (graceExp) {
+            setExpediente(graceExp);
+          }
+          if (graceExp?.estado === "Aprobado") {
+            setMlReviewActive(false);
+            setMlPollTimedOut(false);
+            await refreshProfile();
+            if (!active) return;
+            setSuccessNotice(
+              "¡Verificación completada! Tus documentos fueron validados y tu espacio ya está publicado."
+            );
+            return;
+          }
+          console.warn("[MlPoll] Final fallback check still pending", {
+            estado: graceExp?.estado ?? exp?.estado ?? "unknown",
+          });
           setMlReviewActive(false);
           setMlPollTimedOut(true);
         }
@@ -2023,11 +2138,7 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
     } catch (err) {
       console.warn(isIne ? "[VerifyINE]" : "[VerifyComprobante]", err);
       if (err instanceof ApiError) {
-        setErrorMsg(
-          `[${isIne ? "subirINE" : "subirComprobante"} · HTTP ${err.status}] ${
-            err.detail || err.message
-          }`
-        );
+        setErrorMsg(err.detail || err.message);
       } else {
         const raw = err instanceof Error ? err.message : String(err);
         setErrorMsg(raw);
@@ -2046,7 +2157,17 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
     setSuccessNotice(null);
     setSubmittingPublication(true);
     try {
+      console.info("[SubmitPublication] sending", {
+        expedienteEstado: expediente?.estado ?? "none",
+        ine: expediente?.documentosRecibidos.ine ?? false,
+        comprobante: expediente?.documentosRecibidos.comprobante ?? false,
+      });
       const res = await authApi.enviarPrimeraPublicacion();
+      console.info("[SubmitPublication] response", {
+        id: res.id,
+        estado: res.estado,
+        fechaEnvio: res.fechaEnvio,
+      });
       setSubmittedPublication(res);
       await refreshProfile();
       if (res.estado === "Aprobada") {
@@ -2077,8 +2198,22 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
       }
     } catch (err) {
       if (err instanceof ApiError) {
+        console.warn("[SubmitPublication] API error", {
+          status: err.status,
+          detail: err.detail,
+          message: err.message,
+        });
+        const refreshed = await authApi.obtenerMiExpediente().catch(() => null);
+        if (refreshed) {
+          setExpediente(refreshed);
+          if (refreshed.estado === "Rechazado" && refreshed.decision?.motivo) {
+            setErrorMsg(refreshed.decision.motivo);
+            return;
+          }
+        }
         setErrorMsg(err.detail || err.message);
       } else {
+        console.warn("[SubmitPublication] unexpected error", err);
         setErrorMsg("No pudimos enviar la publicación a revisión. Inténtalo de nuevo.");
       }
     } finally {
