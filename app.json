@@ -9,7 +9,7 @@
     "newArchEnabled": true,
     "android": {
       "package": "mx.unihome.app",
-      "versionCode": 1000002,
+      "versionCode": 1000003,
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.CAMERA"
