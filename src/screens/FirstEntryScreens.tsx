@@ -3363,12 +3363,14 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             </View>
           ) : null}
 
-          {/* CTA de Arrendador (solo visible para usuarios elegibles sin espacio publicado ni en revisión) */}
-          {canPublishNewSpace ? (
+          {/* CTA de Arrendador (para nuevos arrendadores o verificados que deseen agregar más espacios) */}
+          {canPublishNewSpace || isApprovedLandlord ? (
             <Pressable
               accessibilityRole="button"
               onPress={() =>
-                navigation.navigate(termsAccepted ? "PublishProperty" : "PublishTerms")
+                navigation.navigate(
+                  termsAccepted || isApprovedLandlord ? "PublishProperty" : "PublishTerms"
+                )
               }
               style={styles.publishCtaCard}
             >
@@ -3376,9 +3378,15 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 <Icon name="building" size={20} color={colors.coralDark} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.publishCtaTitle}>¿Tienes un espacio? Publícalo</Text>
+                <Text style={styles.publishCtaTitle}>
+                  {isApprovedLandlord
+                    ? "¿Tienes otro espacio? Publícalo"
+                    : "¿Tienes un espacio? Publícalo"}
+                </Text>
                 <Text style={styles.publishCtaSub}>
-                  Registra tu propiedad, define renta, servicios y fotos en minutos.
+                  {isApprovedLandlord
+                    ? "Agrega otra propiedad o habitación desde tu cuenta verificada."
+                    : "Registra tu propiedad, define renta, servicios y fotos en minutos."}
                 </Text>
               </View>
               <Icon name="chevRight" size={18} color={colors.coralDark} />

@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Image,
   LayoutChangeEvent,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,8 @@ import {
   View,
 } from "react-native";
 import { Asset } from "expo-asset";
+import * as DocumentPicker from "expo-document-picker";
+import * as ImagePicker from "expo-image-picker";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
   Button,
@@ -64,7 +67,12 @@ const FALLBACK_JPEG_BASE64 =
   "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD9U6KKKAP/2Q==";
 
 function isUploadableLocalUri(uri?: string | null): uri is string {
-  return Boolean(uri && /^(file|content):\/\//i.test(uri.trim()));
+  if (!uri) return false;
+  const trimmed = uri.trim();
+  return (
+    /^(file|content):\/\//i.test(trimmed) &&
+    !/^file:\/\/\/android_asset\//i.test(trimmed)
+  );
 }
 
 async function materializeCacheFileFromUri(
@@ -86,7 +94,8 @@ async function materializeCacheFileFromUri(
     const cacheDir = fs.cacheDirectory;
     if (!cacheDir) return null;
     const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const targetUri = `${cacheDir}${safeName}`;
+    const sep = cacheDir.endsWith("/") ? "" : "/";
+    const targetUri = `${cacheDir}${sep}${safeName}`;
     if (sourceUri && /^https?:\/\//i.test(sourceUri) && typeof fs.downloadAsync === "function") {
       const downloaded = await fs.downloadAsync(sourceUri, targetUri);
       if (isUploadableLocalUri(downloaded?.uri)) return downloaded.uri;
@@ -159,6 +168,157 @@ export async function resolveUploadableFiles(
       resolveUploadableFile(photo, `espacio-${index + 1}.jpg`)
     )
   );
+}
+
+const MAX_VERIFICATION_FILE_BYTES = 10 * 1024 * 1024;
+const ML_REVIEW_TIMEOUT_SECONDS = 180;
+const ML_POLL_INTERVAL_MS = 5000;
+
+export type VerificationPickerSource = "camera" | "gallery" | "document";
+
+function inferVerificationMimeAndName(
+  uri: string,
+  rawName: string | undefined,
+  rawMimeType: string | undefined,
+  fallbackBaseName: string
+): { name: string; type: string } | null {
+  const mime = (rawMimeType || "").toLowerCase().trim();
+  const cleanName = (rawName || "").trim();
+  const lowerTarget = `${cleanName} ${uri}`.toLowerCase();
+
+  if (mime === "application/pdf" || /\.pdf(\?|$)/i.test(lowerTarget)) {
+    return {
+      name: cleanName || `${fallbackBaseName}.pdf`,
+      type: "application/pdf",
+    };
+  }
+  if (mime === "image/png" || /\.png(\?|$)/i.test(lowerTarget)) {
+    return {
+      name: cleanName || `${fallbackBaseName}.png`,
+      type: "image/png",
+    };
+  }
+  if (
+    mime === "image/jpeg" ||
+    mime === "image/jpg" ||
+    /\.(jpe?g)(\?|$)/i.test(lowerTarget) ||
+    mime.startsWith("image/")
+  ) {
+    return {
+      name: cleanName || `${fallbackBaseName}.jpg`,
+      type: "image/jpeg",
+    };
+  }
+  return null;
+}
+
+function formatCountdownMMSS(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function computeRemainingMlSeconds(referenceIso?: string | null): number {
+  if (!referenceIso) return ML_REVIEW_TIMEOUT_SECONDS;
+  const parsedMs = Date.parse(referenceIso);
+  if (!Number.isFinite(parsedMs)) return ML_REVIEW_TIMEOUT_SECONDS;
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - parsedMs) / 1000));
+  return Math.max(1, ML_REVIEW_TIMEOUT_SECONDS - elapsedSeconds);
+}
+
+async function pickVerificationFile(
+  source: VerificationPickerSource,
+  fallbackBaseName: string
+): Promise<{ uri: string; name: string; type: string } | null> {
+  if (source === "camera") {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error(
+        "Necesitamos permiso de cámara para fotografiar tu documento."
+      );
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ["images"],
+      quality: 0.85,
+    });
+    if (result.canceled || !result.assets?.length) {
+      return null;
+    }
+    const asset = result.assets[0];
+    if (asset.fileSize && asset.fileSize > MAX_VERIFICATION_FILE_BYTES) {
+      throw new Error(
+        "La fotografía supera el límite de 10 MB. Intenta con una imagen más ligera."
+      );
+    }
+    const normalized = inferVerificationMimeAndName(
+      asset.uri,
+      asset.fileName ?? undefined,
+      asset.mimeType ?? undefined,
+      fallbackBaseName
+    );
+    if (!normalized) {
+      throw new Error("Formato no compatible. Usa JPG, PNG o PDF.");
+    }
+    return { uri: asset.uri, ...normalized };
+  }
+
+  if (source === "gallery") {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error(
+        "Necesitamos permiso para acceder a tus fotos y elegir el documento."
+      );
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      quality: 0.85,
+    });
+    if (result.canceled || !result.assets?.length) {
+      return null;
+    }
+    const asset = result.assets[0];
+    if (asset.fileSize && asset.fileSize > MAX_VERIFICATION_FILE_BYTES) {
+      throw new Error(
+        "La imagen supera el límite de 10 MB. Selecciona un archivo más ligero."
+      );
+    }
+    const normalized = inferVerificationMimeAndName(
+      asset.uri,
+      asset.fileName ?? undefined,
+      asset.mimeType ?? undefined,
+      fallbackBaseName
+    );
+    if (!normalized) {
+      throw new Error("Formato no compatible. Usa JPG, PNG o PDF.");
+    }
+    return { uri: asset.uri, ...normalized };
+  }
+
+  const docResult = await DocumentPicker.getDocumentAsync({
+    type: ["image/jpeg", "image/png", "application/pdf"],
+    copyToCacheDirectory: true,
+    multiple: false,
+  });
+  if (docResult.canceled || !docResult.assets?.length) {
+    return null;
+  }
+  const doc = docResult.assets[0];
+  if (doc.size && doc.size > MAX_VERIFICATION_FILE_BYTES) {
+    throw new Error(
+      "El archivo supera el límite de 10 MB. Selecciona un PDF o imagen más ligero."
+    );
+  }
+  const normalized = inferVerificationMimeAndName(
+    doc.uri,
+    doc.name,
+    doc.mimeType,
+    fallbackBaseName
+  );
+  if (!normalized) {
+    throw new Error("Formato no compatible. Solo se aceptan archivos JPG, PNG o PDF.");
+  }
+  return { uri: doc.uri, ...normalized };
 }
 
 const ALL_SERVICES = Object.keys(UI_SERVICE_TO_ENUM);
@@ -987,6 +1147,8 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
 
     setErrorMsg(null);
     setLoading(true);
+    let currentStep = "crearUnidad";
+    let firstUploadUri = "";
     try {
       if (!draftProperty.id || !UUID_REGEX.test(draftProperty.id)) {
         setErrorMsg("Primero registra la propiedad en el Paso 1 antes de crear el espacio.");
@@ -1012,9 +1174,14 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
         setDraftUnit((prev) => ({ ...prev, id: unitId }));
       }
 
+      currentStep = "resolveUploadableFiles";
       const uploadFiles = await resolveUploadableFiles(draftUnit.photos);
+      firstUploadUri = uploadFiles[0]?.uri?.slice(0, 48) ?? "none";
+
+      currentStep = "subirFotosUnidad";
       await authApi.subirFotosUnidad(unitId, uploadFiles);
 
+      currentStep = "actualizarZonaReglas";
       await authApi.actualizarZonaReglasUnidad(unitId, {
         informacionZona: draftProperty.zone.trim(),
         reglasConvivencia: draftProperty.rules.trim(),
@@ -1027,10 +1194,17 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
       }));
       navigation.navigate("PublishServices");
     } catch (err) {
+      console.warn(`[PublishUnit:${currentStep}]`, { firstUploadUri }, err);
+      const uriHint = firstUploadUri ? ` · uri=${firstUploadUri}` : "";
       if (err instanceof ApiError) {
-        setErrorMsg(err.detail || err.message);
+        setErrorMsg(
+          `[${currentStep} · HTTP ${err.status}] ${err.detail || err.message}${uriHint}`
+        );
       } else {
-        setErrorMsg("No pudimos registrar el espacio o subir las fotografías. Inténtalo de nuevo.");
+        const raw = err instanceof Error ? err.message : String(err);
+        setErrorMsg(
+          `[${currentStep}] No pudimos registrar el espacio o subir las fotografías (${raw}${uriHint}).`
+        );
       }
     } finally {
       setLoading(false);
@@ -1678,13 +1852,31 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
     useState<PublicacionResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<"ine" | "comprobante" | null>(
+    null
+  );
+  const [ineFileName, setIneFileName] = useState<string | null>(null);
+  const [comprobanteFileName, setComprobanteFileName] = useState<string | null>(
+    null
+  );
+  const [mlReviewActive, setMlReviewActive] = useState(false);
+  const [mlRemainingSeconds, setMlRemainingSeconds] = useState(
+    ML_REVIEW_TIMEOUT_SECONDS
+  );
+  const [mlPollTimedOut, setMlPollTimedOut] = useState(false);
 
   useEffect(() => {
     let active = true;
     authApi
       .obtenerMiExpediente()
       .then((data) => {
-        if (active) setExpediente(data);
+        if (!active) return;
+        setExpediente(data);
+        if (data.estado === "EnRevision" && !data.revisionAutomaticaCompletada) {
+          setMlReviewActive(true);
+          setMlRemainingSeconds(computeRemainingMlSeconds(data.fechaSolicitud));
+          setMlPollTimedOut(false);
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -1702,55 +1894,150 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
     };
   }, []);
 
-  const handleUploadIne = async () => {
-    setErrorMsg(null);
-    setSuccessNotice(null);
-    setUploadingIne(true);
-    try {
-      const file = await resolveUploadableFile(
-        DEFAULT_PHOTOS[0],
-        "identificacion-ine.jpg"
-      );
-      const updated = await authApi.subirIneExpediente({
-        archivo: file,
-        nombreArchivoOriginal: "identificacion-ine.jpg",
-      });
-      setExpediente(updated);
-      setSuccessNotice("Identificación oficial (INE) recibida y cifrada correctamente.");
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMsg(err.detail || err.message);
-      } else {
-        setErrorMsg("No pudimos subir tu identificación oficial. Inténtalo de nuevo.");
-      }
-    } finally {
-      setUploadingIne(false);
-    }
-  };
+  useEffect(() => {
+    if (!mlReviewActive) return;
+    let active = true;
+    let finalCheckTriggered = false;
 
-  const handleUploadComprobante = async () => {
+    const pollStatus = async (isFinalFallbackCheck = false) => {
+      try {
+        const exp = await authApi.obtenerMiExpediente().catch(() => null);
+        if (!active) return;
+        if (exp) {
+          setExpediente(exp);
+        }
+        if (exp?.estado === "Aprobado" && !exp.decisionPendiente) {
+          setMlReviewActive(false);
+          setMlPollTimedOut(false);
+          await refreshProfile();
+          if (!active) return;
+          setSuccessNotice(
+            "¡Verificación completada! Tus documentos fueron validados y tu espacio ya está publicado."
+          );
+          return;
+        }
+        const perfil = await authApi.obtenerMiPerfil().catch(() => null);
+        if (!active) return;
+        if (
+          exp?.estado === "Aprobado" ||
+          perfil?.estadoPrimeraPublicacion === "Aprobada"
+        ) {
+          setMlReviewActive(false);
+          setMlPollTimedOut(false);
+          await refreshProfile();
+          if (!active) return;
+          setSuccessNotice(
+            "¡Verificación completada! Tus documentos fueron validados y tu espacio ya está publicado."
+          );
+          return;
+        }
+        if (exp?.estado === "Rechazado") {
+          setMlReviewActive(false);
+          setMlPollTimedOut(false);
+          setSubmittedPublication(null);
+          setErrorMsg(
+            exp.decision?.motivo ||
+              "Tus documentos fueron rechazados. Vuelve a subir una fotografía o PDF legible."
+          );
+          return;
+        }
+        if (isFinalFallbackCheck) {
+          setMlReviewActive(false);
+          setMlPollTimedOut(true);
+        }
+      } catch {
+        if (isFinalFallbackCheck && active) {
+          setMlReviewActive(false);
+          setMlPollTimedOut(true);
+        }
+      }
+    };
+
+    const countdownId = setInterval(() => {
+      if (!active) return;
+      setMlRemainingSeconds((prev) => {
+        if (prev <= 1) {
+          if (!finalCheckTriggered) {
+            finalCheckTriggered = true;
+            void pollStatus(true);
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    const pollId = setInterval(() => {
+      void pollStatus(false);
+    }, ML_POLL_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      clearInterval(countdownId);
+      clearInterval(pollId);
+    };
+  }, [mlReviewActive, refreshProfile]);
+
+  const handleUploadFromSource = async (
+    target: "ine" | "comprobante",
+    source: VerificationPickerSource
+  ) => {
+    setPickerTarget(null);
     setErrorMsg(null);
     setSuccessNotice(null);
-    setUploadingComprobante(true);
+
+    const isIne = target === "ine";
+    const fallbackBase = isIne ? "identificacion-ine" : "comprobante-propiedad";
+    if (isIne) {
+      setUploadingIne(true);
+    } else {
+      setUploadingComprobante(true);
+    }
+
     try {
-      const file = await resolveUploadableFile(
-        DEFAULT_PHOTOS[1],
-        "comprobante-propiedad.jpg"
-      );
-      const updated = await authApi.subirComprobanteExpediente({
-        archivo: file,
-        nombreArchivoOriginal: "comprobante-propiedad.jpg",
-      });
-      setExpediente(updated);
-      setSuccessNotice("Comprobante de domicilio o propiedad recibido correctamente.");
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMsg(err.detail || err.message);
+      const picked = await pickVerificationFile(source, fallbackBase);
+      if (!picked) {
+        return;
+      }
+      if (isIne) {
+        setIneFileName(picked.name);
+        const updated = await authApi.subirIneExpediente({
+          archivo: picked,
+          nombreArchivoOriginal: picked.name,
+        });
+        setExpediente(updated);
+        setSuccessNotice(
+          `Identificación oficial (${picked.name}) recibida y cifrada correctamente.`
+        );
       } else {
-        setErrorMsg("No pudimos subir el comprobante. Inténtalo de nuevo.");
+        setComprobanteFileName(picked.name);
+        const updated = await authApi.subirComprobanteExpediente({
+          archivo: picked,
+          nombreArchivoOriginal: picked.name,
+        });
+        setExpediente(updated);
+        setSuccessNotice(
+          `Comprobante de propiedad (${picked.name}) recibido correctamente.`
+        );
+      }
+    } catch (err) {
+      console.warn(isIne ? "[VerifyINE]" : "[VerifyComprobante]", err);
+      if (err instanceof ApiError) {
+        setErrorMsg(
+          `[${isIne ? "subirINE" : "subirComprobante"} · HTTP ${err.status}] ${
+            err.detail || err.message
+          }`
+        );
+      } else {
+        const raw = err instanceof Error ? err.message : String(err);
+        setErrorMsg(raw);
       }
     } finally {
-      setUploadingComprobante(false);
+      if (isIne) {
+        setUploadingIne(false);
+      } else {
+        setUploadingComprobante(false);
+      }
     }
   };
 
@@ -1762,9 +2049,32 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
       const res = await authApi.enviarPrimeraPublicacion();
       setSubmittedPublication(res);
       await refreshProfile();
-      setSuccessNotice(
-        "¡Tu primera publicación fue enviada a revisión! Te avisaremos cuando sea dictaminada."
-      );
+      if (res.estado === "Aprobada") {
+        setMlReviewActive(false);
+        setMlPollTimedOut(false);
+        setSuccessNotice(
+          "¡Tu publicación fue aprobada y ya está disponible para los estudiantes!"
+        );
+      } else if (res.estado === "Rechazada") {
+        setMlReviewActive(false);
+        setMlPollTimedOut(false);
+        setSubmittedPublication(null);
+        const latestExp = await authApi.obtenerMiExpediente().catch(() => null);
+        if (latestExp) {
+          setExpediente(latestExp);
+        }
+        setErrorMsg(
+          latestExp?.decision?.motivo ||
+            "Tus documentos fueron rechazados. Vuelve a subir una fotografía o PDF legible."
+        );
+      } else {
+        setMlPollTimedOut(false);
+        setMlRemainingSeconds(computeRemainingMlSeconds(res.fechaEnvio));
+        setMlReviewActive(true);
+        setSuccessNotice(
+          "Documentos enviados. Nuestro sistema automático está analizando tu expediente (máximo 3 minutos)."
+        );
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.detail || err.message);
@@ -1832,14 +2142,17 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
               </Tag>
             </View>
             <Text style={styles.termBody}>
-              Fotografía legible o PDF de tu credencial vigente para votar (JPG, PNG o PDF, máx. 5 MB).
+              Fotografía legible o PDF de tu credencial vigente para votar (JPG, PNG o PDF, máx. 10 MB).
             </Text>
+            {ineFileName ? (
+              <Text style={styles.selectedFileText}>Archivo: {ineFileName}</Text>
+            ) : null}
             <View style={styles.mt12}>
               <Button
                 variant={ineRecibido ? "secondary" : "primary"}
                 loading={uploadingIne}
                 disabled={uploadingComprobante || submittingPublication}
-                onPress={handleUploadIne}
+                onPress={() => setPickerTarget("ine")}
                 icon={
                   <Icon
                     name={ineRecibido ? "check" : "camera"}
@@ -1861,14 +2174,17 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
               </Tag>
             </View>
             <Text style={styles.termBody}>
-              Boleta predial, escritura o constancia que acredite la titularidad del inmueble (JPG, PNG o PDF, máx. 5 MB).
+              Boleta predial, escritura o constancia que acredite la titularidad del inmueble (JPG, PNG o PDF, máx. 10 MB).
             </Text>
+            {comprobanteFileName ? (
+              <Text style={styles.selectedFileText}>Archivo: {comprobanteFileName}</Text>
+            ) : null}
             <View style={styles.mt12}>
               <Button
                 variant={comprobanteRecibido ? "secondary" : "primary"}
                 loading={uploadingComprobante}
                 disabled={uploadingIne || submittingPublication}
-                onPress={handleUploadComprobante}
+                onPress={() => setPickerTarget("comprobante")}
                 icon={
                   <Icon
                     name={comprobanteRecibido ? "check" : "camera"}
@@ -1884,6 +2200,31 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
             </View>
           </View>
         </View>
+
+        {mlReviewActive ? (
+          <View style={styles.mlCountdownCard}>
+            <View style={styles.mlCountdownHeader}>
+              <ActivityIndicator size="small" color={colors.coral} />
+              <Text style={styles.mlCountdownTitle}>
+                Analizando tus documentos con verificación automática...
+              </Text>
+            </View>
+            <Text style={styles.mlCountdownBody}>
+              Tu publicación se activará automáticamente en cuanto concluya la validación. Tiempo máximo de espera:{" "}
+              <Text style={styles.mlCountdownTimer}>
+                {formatCountdownMMSS(mlRemainingSeconds)}
+              </Text>
+            </Text>
+          </View>
+        ) : null}
+
+        {mlPollTimedOut ? (
+          <View style={styles.mb14}>
+            <Note tone="gold" title="Validación en curso">
+              El análisis automático superó los 3 minutos. Tu solicitud sigue registrada y se actualizará automáticamente en cuanto el servidor complete la verificación.
+            </Note>
+          </View>
+        ) : null}
 
         {successNotice ? (
           <View style={styles.mb14}>
@@ -1939,6 +2280,69 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           </View>
         )}
       </ScrollView>
+
+      <Modal
+        visible={pickerTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPickerTarget(null)}
+      >
+        <Pressable
+          style={styles.pickerModalBackdrop}
+          onPress={() => setPickerTarget(null)}
+        >
+          <Pressable
+            style={styles.pickerModalSheet}
+            onPress={() => undefined}
+          >
+            <Text style={styles.pickerModalTitle}>
+              {pickerTarget === "ine"
+                ? "Subir identificación oficial (INE)"
+                : "Subir comprobante de propiedad"}
+            </Text>
+            <Text style={styles.pickerModalSubtitle}>
+              Elige cómo deseas adjuntar tu documento (JPG, PNG o PDF, máx. 10 MB).
+            </Text>
+            <View style={styles.pickerModalActions}>
+              <Button
+                onPress={() => {
+                  if (pickerTarget) {
+                    void handleUploadFromSource(pickerTarget, "camera");
+                  }
+                }}
+                icon={<Icon name="camera" size={16} color={colors.white} />}
+              >
+                Tomar fotografía
+              </Button>
+              <Button
+                variant="secondary"
+                onPress={() => {
+                  if (pickerTarget) {
+                    void handleUploadFromSource(pickerTarget, "gallery");
+                  }
+                }}
+                icon={<Icon name="camera" size={16} color={colors.ink} />}
+              >
+                Elegir de galería
+              </Button>
+              <Button
+                variant="secondary"
+                onPress={() => {
+                  if (pickerTarget) {
+                    void handleUploadFromSource(pickerTarget, "document");
+                  }
+                }}
+                icon={<Icon name="file" size={16} color={colors.ink} />}
+              >
+                Seleccionar archivo (PDF o imagen)
+              </Button>
+              <Button variant="ghost" onPress={() => setPickerTarget(null)}>
+                Cancelar
+              </Button>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 };
@@ -2477,5 +2881,66 @@ const styles = StyleSheet.create({
     width: "100%",
     gap: 10,
     marginTop: 6,
+  },
+  selectedFileText: {
+    marginTop: 8,
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.mintDark,
+  },
+  mlCountdownCard: {
+    marginBottom: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.gold,
+    backgroundColor: colors.soft,
+    padding: 14,
+    gap: 6,
+  },
+  mlCountdownHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  mlCountdownTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: "800",
+    color: colors.ink,
+  },
+  mlCountdownBody: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.slate600,
+  },
+  mlCountdownTimer: {
+    fontWeight: "800",
+    color: colors.coralDark,
+  },
+  pickerModalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+    justifyContent: "flex-end",
+    padding: 16,
+  },
+  pickerModalSheet: {
+    borderRadius: 22,
+    backgroundColor: colors.white,
+    padding: 18,
+    gap: 10,
+  },
+  pickerModalTitle: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: colors.ink,
+  },
+  pickerModalSubtitle: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.slate600,
+  },
+  pickerModalActions: {
+    gap: 8,
+    marginTop: 4,
   },
 });

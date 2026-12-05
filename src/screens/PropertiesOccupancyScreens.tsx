@@ -515,6 +515,16 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
                 )}
               </View>
             ))}
+            <View style={{ marginTop: 4 }}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onPress={() => navigation.navigate("PublishProperty")}
+                icon={<Icon name="plus" size={15} color={colors.ink} />}
+              >
+                Agregar otro espacio
+              </Button>
+            </View>
           </View>
         )}
       </ScrollView>
@@ -543,6 +553,7 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
   route,
 }) => {
   const { unitId, title } = route.params;
+  const appData = useOptionalAppData();
 
   const [unit, setUnit] = useState<UnidadResponse | null>(null);
   const [tenants, setTenants] = useState<InquilinoResponse[]>([]);
@@ -673,6 +684,9 @@ export const UnitManagementScreen: React.FC<UnitManagementProps> = ({
                 setTenants((prev) =>
                   prev.filter((item) => item.accountId !== tenant.accountId)
                 );
+                void appData?.refreshExploration();
+                void appData?.refreshMyMapPin();
+                void appData?.refreshVisits?.();
                 setActionNotice(
                   `${tenant.nombreCompleto} fue desvinculado de la unidad.`
                 );
@@ -1313,17 +1327,25 @@ export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation, route }) =
 
     Promise.all([summaryPromise, localIdsPromise]).then(([summaryRes, storedIds]) => {
       if (!active) return;
-      const items = Array.isArray(summaryRes?.comoInquilino)
-        ? summaryRes.comoInquilino
-        : [];
-      setExistingUnits(items);
-      for (const item of items) {
-        sessionStorage.addLinkedUnitId?.(item.unitId);
+      if (summaryRes && typeof summaryRes === "object") {
+        const items = Array.isArray(summaryRes.comoInquilino)
+          ? summaryRes.comoInquilino
+          : [];
+        setExistingUnits(items);
+        const serverIds = new Set(items.map((i) => i.unitId));
+        for (const id of storedIds) {
+          if (!serverIds.has(id)) {
+            sessionStorage.removeLinkedUnitId?.(id);
+          }
+        }
+        for (const item of items) {
+          sessionStorage.addLinkedUnitId?.(item.unitId);
+        }
+        setCachedUnitIds(items.map((i) => i.unitId));
+      } else {
+        setExistingUnits([]);
+        setCachedUnitIds(storedIds);
       }
-      const mergedIds = Array.from(
-        new Set([...storedIds, ...items.map((i) => i.unitId)])
-      );
-      setCachedUnitIds(mergedIds);
     });
     return () => {
       active = false;
@@ -1410,6 +1432,8 @@ export const JoinUnitScreen: React.FC<JoinUnitProps> = ({ navigation, route }) =
                 );
                 setLinked(null);
                 void appData?.refreshProfile();
+                void appData?.refreshExploration();
+                void appData?.refreshVisits?.();
                 setFeedback({
                   tone: "mint",
                   title: "Vínculo finalizado",

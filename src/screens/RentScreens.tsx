@@ -391,6 +391,14 @@ export const RentSummaryContent: React.FC<RentSummaryContentProps> = ({
   useEffect(() => {
     if (typeof navigation.addListener !== "function") return;
     const unsubscribe = navigation.addListener("focus", () => {
+      void loadSummaryAndUnits(periodo, true);
+    });
+    return unsubscribe;
+  }, [loadSummaryAndUnits, navigation, periodo]);
+
+  useEffect(() => {
+    if (typeof navigation.addListener !== "function") return;
+    const unsubscribe = navigation.addListener("focus", () => {
       if (!hasMountedFocusRef.current) {
         hasMountedFocusRef.current = true;
         return;
@@ -942,6 +950,8 @@ export const MyRentScreen: React.FC<MyRentProps> = ({ navigation, route }) => {
                 await authApi.salirDeUnidad(unitId, true);
                 sessionStorage.removeLinkedUnitId?.(unitId);
                 void appData?.refreshProfile();
+                void appData?.refreshExploration();
+                void appData?.refreshVisits?.();
                 navigation.goBack();
               } catch (err) {
                 if (err instanceof ApiError) {
