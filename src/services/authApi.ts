@@ -1017,6 +1017,57 @@ export function registerSessionExpiredHandler(handler: (() => void) | null): voi
 /**
  * Función interna de transporte HTTP con soporte para rutas protegidas, FormData y renovación única ante 401.
  */
+function uploadFormDataWithXhr(
+  url: string,
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  headers: Record<string, string>,
+  formData: FormData,
+  timeoutMs: number
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.timeout = timeoutMs;
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === "content-type") continue;
+      xhr.setRequestHeader(key, value);
+    }
+    xhr.onload = () => {
+      const responseHeaders =
+        typeof Headers === "function"
+          ? new Headers()
+          : ({ get: () => null } as unknown as Headers);
+      const rawHeaders = xhr.getAllResponseHeaders();
+      if (rawHeaders && typeof Headers === "function" && responseHeaders instanceof Headers) {
+        for (const line of rawHeaders.trim().split(/[\r\n]+/)) {
+          const idx = line.indexOf(":");
+          if (idx > 0) {
+            responseHeaders.append(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+          }
+        }
+      }
+      const status = xhr.status || 200;
+      const bodyText = typeof xhr.responseText === "string" ? xhr.responseText : "";
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: responseHeaders,
+        text: async () => bodyText,
+        json: async () => (bodyText ? JSON.parse(bodyText) : undefined),
+      } as Response);
+    };
+    xhr.onerror = () => {
+      reject(new Error("Network request failed (XHR)"));
+    };
+    xhr.ontimeout = () => {
+      const err = new Error("Request timeout");
+      err.name = "AbortError";
+      reject(err);
+    };
+    xhr.send(formData as unknown as Document);
+  });
+}
+
 async function executeAuthorizedFetch(
   path: string,
   options: {
@@ -1061,18 +1112,35 @@ async function executeAuthorizedFetch(
 
   let response: Response;
   try {
-    response = await fetch(`${getActiveApiBaseUrl()}${path}`, {
-      method: options.method,
-      headers,
-      signal: controller?.signal,
-      body:
-        options.body !== undefined
-          ? isFormData
-            ? (options.body as FormData)
-            : JSON.stringify(options.body)
-          : undefined,
-    });
+    const targetUrl = `${getActiveApiBaseUrl()}${path}`;
+    if (
+      isFormData &&
+      process.env.NODE_ENV !== "test" &&
+      typeof XMLHttpRequest === "function"
+    ) {
+      response = await uploadFormDataWithXhr(
+        targetUrl,
+        options.method,
+        headers,
+        options.body as FormData,
+        timeoutMs
+      );
+    } else {
+      response = await fetch(targetUrl, {
+        method: options.method,
+        headers,
+        signal: controller?.signal,
+        body:
+          options.body !== undefined
+            ? isFormData
+              ? (options.body as FormData)
+              : JSON.stringify(options.body)
+            : undefined,
+      });
+    }
   } catch (err) {
+    const rawDetail = err instanceof Error ? err.message : String(err);
+    console.warn(`[HTTP] ${options.method} ${path} failed: ${rawDetail}`);
     const isAbort =
       err instanceof Error &&
       (err.name === "AbortError" || /abort/i.test(err.message));
@@ -1081,6 +1149,9 @@ async function executeAuthorizedFetch(
       message: isAbort
         ? "La solicitud tardó demasiado. Verifica tu conexión o intenta con menos archivos."
         : "Sin conexión con el servidor. Verifica tu internet e inténtalo de nuevo.",
+      detail: isAbort
+        ? `Tiempo de espera agotado en ${options.method} ${path} (${rawDetail}).`
+        : `Sin conexión con el servidor (${options.method} ${path} · ${rawDetail}).`,
     });
   } finally {
     if (timeoutId !== null) {

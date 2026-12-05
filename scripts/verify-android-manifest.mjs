@@ -31,6 +31,8 @@ const allowedPermissions = new Set([
   "android.permission.VIBRATE",
   // Requerido por Android 13+ y expo-notifications para mostrar notificaciones push.
   "android.permission.POST_NOTIFICATIONS",
+  // Requerido por expo-image-picker para fotografiar INE y comprobante de propiedad.
+  "android.permission.CAMERA",
   // Requerido por expo-notifications / Firebase Cloud Messaging para entrega en segundo plano.
   "android.permission.RECEIVE_BOOT_COMPLETED",
   "android.permission.WAKE_LOCK",

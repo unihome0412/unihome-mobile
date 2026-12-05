@@ -10,7 +10,10 @@
     "android": {
       "package": "mx.unihome.app",
       "versionCode": 1000002,
-      "permissions": ["android.permission.POST_NOTIFICATIONS"],
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.CAMERA"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF"
       },
@@ -37,7 +40,18 @@
         "me.everything.badger.permission.BADGE_COUNT_WRITE"
       ]
     },
-    "plugins": ["expo-secure-store", "expo-notifications"],
+    "plugins": [
+      "expo-secure-store",
+      "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Permite seleccionar fotografías de tu INE, comprobante y espacios desde tu galería.",
+          "cameraPermission": "Permite tomar fotografías de tu INE y comprobante de propiedad.",
+          "microphonePermission": false
+        }
+      ]
+    ],
     "extra": {
       "eas": {
         "projectId": "e15b1c0d-88be-4a58-926a-43384e05d3eb"

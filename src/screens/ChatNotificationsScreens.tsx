@@ -414,6 +414,39 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
         onBack={() => navigation.goBack()}
       />
 
+      {unitId || unitTitle ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            unitId ? `Ver unidad ${unitTitle || ""}`.trim() : undefined
+          }
+          disabled={!unitId}
+          onPress={() => {
+            if (unitId) {
+              navigation.navigate("ListingDetail", { unitId });
+            }
+          }}
+          style={({ pressed }) => [
+            styles.unitContextBar,
+            pressed && unitId ? styles.unitContextBarPressed : null,
+          ]}
+        >
+          <Icon name="building" size={15} color={colors.coralDark} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.unitContextLabel}>Unidad en consulta</Text>
+            <Text style={styles.unitContextTitle} numberOfLines={1}>
+              {unitTitle || "Espacio UniHome"}
+            </Text>
+          </View>
+          {unitId ? (
+            <View style={styles.unitContextAction}>
+              <Text style={styles.unitContextActionText}>Ver unidad</Text>
+              <Icon name="chevRight" size={15} color={colors.coralDark} />
+            </View>
+          ) : null}
+        </Pressable>
+      ) : null}
+
       <ScrollView
         style={styles.flex}
         contentContainerStyle={styles.chatBody}
@@ -1468,5 +1501,40 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: "600",
     color: colors.ink,
+  },
+  unitContextBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    backgroundColor: colors.coralSoft,
+    borderBottomWidth: 1,
+    borderBottomColor: "#f3d5d1",
+  },
+  unitContextBarPressed: {
+    opacity: 0.8,
+  },
+  unitContextLabel: {
+    fontSize: 10.5,
+    fontWeight: "700",
+    color: colors.coralDark,
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  unitContextTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: colors.ink,
+  },
+  unitContextAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  unitContextActionText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.coralDark,
   },
 });
