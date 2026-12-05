@@ -10,10 +10,7 @@
     "android": {
       "package": "mx.unihome.app",
       "versionCode": 1000003,
-      "permissions": [
-        "android.permission.POST_NOTIFICATIONS",
-        "android.permission.CAMERA"
-      ],
+      "permissions": ["android.permission.POST_NOTIFICATIONS", "android.permission.CAMERA"],
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF"
       },
