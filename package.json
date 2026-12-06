@@ -55,7 +55,7 @@
     "jest-expo": "~58.0.2",
     "prettier": "3.10.1",
     "react-test-renderer": "^19.3.0",
-    "typescript": "~6.0.3",
+    "typescript": "~7.0.2",
     "yaml": "2.9.1"
   },
   "jest": {
