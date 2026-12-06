@@ -9,6 +9,7 @@
     "web": "expo start --web",
     "test": "jest",
     "test:security": "jest --testPathPattern=__tests__/security",
+    "test:device": "node scripts/device-e2e.mjs",
     "test:coverage": "jest --ci --coverage",
     "typecheck": "tsc --noEmit",
     "lint": "eslint App.tsx index.ts src __tests__ --max-warnings=0",
