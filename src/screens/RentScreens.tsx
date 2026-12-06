@@ -22,6 +22,7 @@ import {
   inputStyle,
   Note,
   PageHeader,
+  SkeletonList,
   Tag,
 } from "../components/ui";
 import { useOptionalAppData } from "../context/AppDataContext";
@@ -506,10 +507,7 @@ export const RentSummaryContent: React.FC<RentSummaryContentProps> = ({
         ) : null}
 
         {loading ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="large" color={colors.coral} />
-            <Text style={styles.loadingText}>Consultando resumen de {periodo}...</Text>
-          </View>
+          <SkeletonList count={3} label={`Consultando resumen de ${periodo}...`} />
         ) : isEmpty ? (
           <View style={styles.emptyCard}>
             <Icon name="wallet" size={28} color={colors.coralDark} />

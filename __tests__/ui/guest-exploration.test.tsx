@@ -172,31 +172,13 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     );
     expect(afterChangeText).not.toContain("Buscar con IA sin elegir campus");
 
-    // El chip IA integrado funciona también en modo invitado
+    // La pantalla de selección de universidad es exclusiva para elegir campus (sin IA)
     const aiToggleBtn = tree!.root.findAll(
       (n) =>
         typeof n.props?.onPress === "function" &&
         n.props?.accessibilityLabel === "Activar búsqueda con IA"
     );
-    expect(aiToggleBtn.length).toBeGreaterThan(0);
-    act(() => {
-      aiToggleBtn[0].props.onPress();
-    });
-    expect(
-      tree!.root.findAll(
-        (n) => n.props?.placeholder === "Ej. cuarto cerca, máx $4,000..."
-      ).length
-    ).toBeGreaterThan(0);
-
-    const backToUniBtn = tree!.root.findAll(
-      (n) =>
-        typeof n.props?.onPress === "function" &&
-        n.props?.accessibilityLabel === "Volver a búsqueda de universidades"
-    );
-    expect(backToUniBtn.length).toBeGreaterThan(0);
-    act(() => {
-      backToUniBtn[0].props.onPress();
-    });
+    expect(aiToggleBtn).toHaveLength(0);
     expect(
       tree!.root.findAll(
         (n) =>
@@ -731,7 +713,7 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     });
     expect(mockSetUni).toHaveBeenCalledWith(mockAuthValue.selectedUniversity);
 
-    // 2. Tocar Cambiar de nuevo y probar acceso compacto de búsqueda IA sin elegir campus
+    // 2. Tocar Cambiar de nuevo y verificar que la selección de universidad no muestra IA sin campus
     const changeAgainBtns = tree.root.findAll(
       (n) =>
         typeof n.props?.onPress === "function" &&
@@ -746,52 +728,28 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
         typeof n.props?.onPress === "function" &&
         n.props?.accessibilityLabel === "Activar búsqueda con IA"
     );
-    expect(openNoCampusAiBtn.length).toBeGreaterThan(0);
-    act(() => {
-      openNoCampusAiBtn[0].props.onPress();
-    });
+    expect(openNoCampusAiBtn).toHaveLength(0);
 
-    const aiSpy = jest.spyOn(authApi, "buscarConIa").mockResolvedValueOnce({
-      resumen: "1 cuarto cerca de BUAP",
-      filtrosAplicados: {
-        universidadId: mockAppDataValue.universities[1].id,
-        universidadNombre: "BUAP",
-        distanciaMaxKm: 2,
-        precioMaxMxn: 4000,
-        soloIndividual: true,
-        paraQuien: null,
-      },
-      resultados: [],
-      total: 0,
-    });
-
-    const aiInput = tree.root.find(
-      (n) => n.props?.placeholder === "Ej. cuarto cerca, máx $4,000..."
-    );
-    act(() => {
-      aiInput.props.onChangeText("cuarto cerca de BUAP");
-    });
-
-    const searchAiBtn = tree.root.findAll(
+    // Al elegir BUAP en el selector, vuelve a Explorar y aparece el buscador con IA
+    const buapBtn = tree.root.findAll(
       (n) =>
         typeof n.props?.onPress === "function" &&
-        n.props?.accessibilityLabel === "Buscar con IA"
+        n.findAll((c) => c.props?.children === "BUAP").length > 0
     );
-    await act(async () => {
-      await searchAiBtn[0].props.onPress();
-    });
-
-    expect(aiSpy).toHaveBeenCalledWith({
-      consulta: "cuarto cerca de BUAP",
-      universidadId: null,
-      page: 1,
-      pageSize: 10,
+    expect(buapBtn.length).toBeGreaterThan(0);
+    act(() => {
+      buapBtn[0].props.onPress();
     });
     expect(mockSetUni).toHaveBeenCalledWith(
       expect.objectContaining({ id: mockAppDataValue.universities[1].id })
     );
 
-    aiSpy.mockRestore();
+    const aiInput = tree.root.findAll(
+      (n) =>
+        n.props?.placeholder === "Busca con IA: ej. cuarto cerca, máx $4,000..."
+    );
+    expect(aiInput.length).toBeGreaterThan(0);
+
     act(() => {
       tree.unmount();
     });

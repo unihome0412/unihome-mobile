@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Animated,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -144,6 +145,52 @@ type ChatThreadProps = NativeStackScreenProps<RootStackParamList, "ChatThread">;
  * - GET /api/v1/conversaciones/{conversationId}/mensajes (paginación por cursor)
  * - POST /api/v1/conversaciones/{conversationId}/mensajes (envío con control 429)
  */
+/**
+ * Entrada suave (fade + slide up 120 ms) para burbujas de mensaje en Chat.
+ */
+function AnimatedChatBubble({
+  isMine,
+  animate = false,
+  children,
+}: {
+  isMine: boolean;
+  animate?: boolean;
+  children: React.ReactNode;
+}) {
+  const [opacity] = useState(() => new Animated.Value(animate ? 0 : 1));
+  const [translateY] = useState(() => new Animated.Value(animate ? 8 : 0));
+
+  useEffect(() => {
+    if (!animate) return;
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [animate, opacity, translateY]);
+
+  return (
+    <Animated.View
+      style={[
+        styles.bubbleRow,
+        isMine ? styles.bubbleRowMine : styles.bubbleRowOther,
+        { opacity, transform: [{ translateY }] },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route }) => {
   const {
     conversationId,
@@ -156,6 +203,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
 
   const tokenAccountId = getAccountIdFromToken(sessionStorage.getAccessToken());
   const [messages, setMessages] = useState<MensajeItemResponse[]>([]);
+  const [animatedMsgIds, setAnimatedMsgIds] = useState<Record<string, true>>({});
   const [cursor, setCursor] = useState<CursorMensajesResponse | null>(null);
   const [serverAviso, setServerAviso] = useState<string | null>(null);
   const [myAccountId, setMyAccountId] = useState<string | null>(tokenAccountId);
@@ -369,6 +417,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
       setMyAccountId(sent.remitenteAccountId);
       sessionStorage.markOwnLastMessage(conversationId, sent.texto, sent.enviadoEn);
       void sessionStorage.markConversationRead(conversationId, sent.enviadoEn, sent.texto);
+      setAnimatedMsgIds((prev) => ({ ...prev, [sent.id]: true }));
       setMessages((prev) =>
         mergeMessagesChronologically(prev, [
           {
@@ -517,12 +566,10 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
               const isCopied = copiedMsgId === msg.id;
 
               return (
-                <View
+                <AnimatedChatBubble
                   key={msg.id}
-                  style={[
-                    styles.bubbleRow,
-                    isMine ? styles.bubbleRowMine : styles.bubbleRowOther,
-                  ]}
+                  isMine={isMine}
+                  animate={Boolean(animatedMsgIds[msg.id])}
                 >
                   <View
                     style={[
@@ -704,7 +751,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
                       {formatTimestampShort(msg.enviadoEn)}
                     </Text>
                   </View>
-                </View>
+                </AnimatedChatBubble>
               );
             })}
           </View>

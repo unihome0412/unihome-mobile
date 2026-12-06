@@ -742,7 +742,7 @@ export function PageHeader({
   title,
   subtitle,
   onBack,
-  showBrandBar = true,
+  showBrandBar = false,
 }: {
   title: string;
   subtitle?: string;
@@ -794,6 +794,54 @@ export function inputStyle(hasError?: boolean): TextStyle {
     fontSize: 13.5,
     color: colors.ink,
   };
+}
+
+/**
+ * Skeleton cards con shimmer suave en opacidad para cargas iniciales.
+ */
+export function SkeletonList({
+  count = 3,
+  label,
+}: {
+  count?: number;
+  label?: string;
+}) {
+  const [shimmer] = useState(() => new Animated.Value(0.45));
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(shimmer, {
+          toValue: 0.88,
+          duration: 580,
+          useNativeDriver: false,
+        }),
+        Animated.timing(shimmer, {
+          toValue: 0.45,
+          duration: 580,
+          useNativeDriver: false,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [shimmer]);
+
+  return (
+    <View style={styles.skeletonWrap}>
+      {label ? <Text style={styles.skeletonLabel}>{label}</Text> : null}
+      {Array.from({ length: count }).map((_, idx) => (
+        <Animated.View
+          key={`sk-${idx}`}
+          style={[styles.skeletonCard, { opacity: shimmer }]}
+        >
+          <View style={styles.skeletonBarLg} />
+          <View style={styles.skeletonBarMd} />
+          <View style={styles.skeletonBarSm} />
+        </Animated.View>
+      ))}
+    </View>
+  );
 }
 
 /**
@@ -1691,5 +1739,40 @@ const styles = StyleSheet.create({
   osmTileImg: {
     width: 256,
     height: 256,
+  },
+  skeletonWrap: {
+    gap: 10,
+    paddingVertical: 6,
+  },
+  skeletonLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: colors.slate500,
+  },
+  skeletonCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.slate200,
+    backgroundColor: colors.white,
+    padding: 14,
+    gap: 8,
+  },
+  skeletonBarLg: {
+    height: 14,
+    width: "68%",
+    borderRadius: 6,
+    backgroundColor: colors.slate200,
+  },
+  skeletonBarMd: {
+    height: 11,
+    width: "46%",
+    borderRadius: 6,
+    backgroundColor: colors.slate100,
+  },
+  skeletonBarSm: {
+    height: 10,
+    width: "82%",
+    borderRadius: 6,
+    backgroundColor: colors.slate100,
   },
 });

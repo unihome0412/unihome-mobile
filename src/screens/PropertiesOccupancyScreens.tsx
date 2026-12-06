@@ -23,6 +23,7 @@ import {
   inputStyle,
   Note,
   PageHeader,
+  SkeletonList,
   Tag,
 } from "../components/ui";
 import { useOptionalAppData } from "../context/AppDataContext";
@@ -424,10 +425,7 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
         ) : null}
 
         {loading ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="large" color={colors.coral} />
-            <Text style={styles.loadingText}>Consultando tus propiedades...</Text>
-          </View>
+          <SkeletonList count={3} label="Consultando tus propiedades..." />
         ) : properties.length === 0 ? (
           <View style={styles.emptyCard}>
             <Icon name="building" size={28} color={colors.coralDark} />

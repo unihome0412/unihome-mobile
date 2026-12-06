@@ -30,6 +30,7 @@ import {
   Note,
   PageHeader,
   Row,
+  SkeletonList,
   Tag,
 } from "../components/ui";
 import {
@@ -499,6 +500,29 @@ function AnimatedMapPreviewCard({
   const [opacity] = useState(() => new Animated.Value(0));
   const [translateY] = useState(() => new Animated.Value(12));
   const [pressScale] = useState(() => new Animated.Value(1));
+  const [heartScale] = useState(() => new Animated.Value(1));
+  const prevFavRef = useRef(isFavorite);
+
+  useEffect(() => {
+    const becameFavorite = !prevFavRef.current && isFavorite;
+    prevFavRef.current = isFavorite;
+    if (!becameFavorite) return;
+    const anim = Animated.sequence([
+      Animated.timing(heartScale, {
+        toValue: 1.24,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+      Animated.spring(heartScale, {
+        toValue: 1,
+        friction: 5,
+        tension: 180,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [heartScale, isFavorite]);
 
   useEffect(() => {
     opacity.setValue(0);
@@ -557,12 +581,14 @@ function AnimatedMapPreviewCard({
               style={styles.mapFavHitbox}
               onPress={onToggleFavorite}
             >
-              <Icon
-                name="heart"
-                size={18}
-                color={isFavorite ? colors.coralDark : colors.slate500}
-                filled={isFavorite}
-              />
+              <Animated.View style={{ transform: [{ scale: heartScale }] }}>
+                <Icon
+                  name="heart"
+                  size={18}
+                  color={isFavorite ? colors.coralDark : colors.slate500}
+                  filled={isFavorite}
+                />
+              </Animated.View>
             </Pressable>
           </View>
           <Text style={styles.mapPreviewTitle} numberOfLines={1}>
@@ -575,6 +601,34 @@ function AnimatedMapPreviewCard({
           <Text style={styles.mapPreviewCta}>Ver detalle completo →</Text>
         </View>
       </Pressable>
+    </Animated.View>
+  );
+}
+
+function AnimatedReveal({ children }: { children: React.ReactNode }) {
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(-8));
+
+  useEffect(() => {
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: false,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [opacity, translateY]);
+
+  return (
+    <Animated.View style={{ opacity, transform: [{ translateY }] }}>
+      {children}
     </Animated.View>
   );
 }
@@ -736,7 +790,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     null
   );
   const [changingUni, setChangingUni] = useState(false);
-  const [showNoCampusAiSearch, setShowNoCampusAiSearch] = useState(false);
   const [searchUni, setSearchUni] = useState("");
   const [uniDropdownOpen, setUniDropdownOpen] = useState(!selectedUniversity && !isGuest);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -1279,7 +1332,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setSelectedUniversity(selected);
     setPreviousUniversity(null);
     setChangingUni(false);
-    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(false);
     Keyboard.dismiss();
     if (!isGuest) {
@@ -1528,7 +1580,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           setSelectedUniversity(nextUni);
           setPreviousUniversity(null);
           setChangingUni(false);
-          setShowNoCampusAiSearch(false);
           setUniDropdownOpen(false);
           if (!isGuest) {
             void sessionStorage.setSelectedUniversity?.(nextUni, userEmail);
@@ -1616,7 +1667,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setPreviousUniversity(selectedUniversity);
     setSelectedUniversity(null);
     setChangingUni(true);
-    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(true);
     setSearchUni("");
     if (!isGuest) {
@@ -1634,7 +1684,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setSelectedUniversity(previousUniversity);
     setPreviousUniversity(null);
     setChangingUni(false);
-    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(false);
     if (!isGuest) {
       void sessionStorage.setSelectedUniversity?.(previousUniversity, userEmail);
@@ -1654,120 +1703,40 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
   const renderUniversitySearchDropdown = () => (
     <View style={styles.uniSearchContainer}>
-      <View
-        style={[
-          styles.searchWrap,
-          showNoCampusAiSearch ? styles.searchWrapAiActive : null,
-        ]}
-      >
-        <Icon
-          name="search"
-          size={18}
-          color={showNoCampusAiSearch ? colors.mintDark : colors.slate}
+      <View style={styles.searchWrap}>
+        <Icon name="search" size={18} color={colors.slate} />
+        <TextInput
+          style={styles.searchInput}
+          placeholder="Busca tu universidad por siglas, nombre o ciudad..."
+          placeholderTextColor="#94a3b8"
+          maxLength={100}
+          value={searchUni}
+          onFocus={() => setUniDropdownOpen(true)}
+          onPressIn={() => setUniDropdownOpen(true)}
+          onBlur={() => setUniDropdownOpen(false)}
+          onChangeText={(v) => {
+            setSearchUni(v.slice(0, 100));
+            setUniDropdownOpen(true);
+          }}
         />
-        {showNoCampusAiSearch ? (
-          <>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Ej. cuarto cerca, máx $4,000..."
-              placeholderTextColor="#94a3b8"
-              maxLength={300}
-              value={aiQuery}
-              returnKeyType="search"
-              onSubmitEditing={() => void handleAiSearch()}
-              onChangeText={(text) => {
-                setAiQuery(text.slice(0, 300));
-                if (aiError) setAiError(null);
-              }}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Buscar con IA"
-              disabled={aiLoading}
-              onPress={() => void handleAiSearch()}
-              style={[styles.uniAiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
-            >
-              {aiLoading ? (
-                <ActivityIndicator size="small" color={colors.white} />
-              ) : (
-                <Text style={styles.uniAiSearchBtnText}>Buscar</Text>
-              )}
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Volver a búsqueda de universidades"
-              onPress={() => {
-                setShowNoCampusAiSearch(false);
-                clearAiSearch();
-                setUniDropdownOpen(true);
-              }}
-              style={[styles.uniAiToggleChip, styles.uniAiToggleChipActive]}
-            >
-              <Icon name="search" size={12} color={colors.white} />
-              <Text style={[styles.uniAiToggleChipText, styles.uniAiToggleChipTextActive]}>
-                IA
-              </Text>
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Busca tu universidad por siglas, nombre o ciudad..."
-              placeholderTextColor="#94a3b8"
-              maxLength={100}
-              value={searchUni}
-              onFocus={() => setUniDropdownOpen(true)}
-              onPressIn={() => setUniDropdownOpen(true)}
-              onBlur={() => setUniDropdownOpen(false)}
-              onChangeText={(v) => {
-                setSearchUni(v.slice(0, 100));
-                setUniDropdownOpen(true);
-              }}
-            />
-            {searchUni.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Limpiar búsqueda de universidad"
-                onPress={() => {
-                  setSearchUni("");
-                  setUniDropdownOpen(true);
-                }}
-                style={styles.clearSearchBtn}
-              >
-                <Icon name="x" size={14} color={colors.slate600} />
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Activar búsqueda con IA"
-              onPress={() => {
-                setShowNoCampusAiSearch(true);
-                setUniDropdownOpen(false);
-                setAiError(null);
-              }}
-              style={styles.uniAiToggleChip}
-            >
-              <Icon name="search" size={12} color={colors.mintDark} />
-              <Text style={styles.uniAiToggleChipText}>IA</Text>
-            </Pressable>
-          </>
-        )}
+        {searchUni.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Limpiar búsqueda de universidad"
+            onPress={() => {
+              setSearchUni("");
+              setUniDropdownOpen(true);
+            }}
+            style={styles.clearSearchBtn}
+          >
+            <Icon name="x" size={14} color={colors.slate600} />
+          </Pressable>
+        ) : null}
       </View>
 
-      {showNoCampusAiSearch && aiError ? (
-        <Text style={[styles.aiSearchError, { marginTop: 6 }]}>{aiError}</Text>
-      ) : null}
-      {showNoCampusAiSearch && aiResults !== null && aiResults.length === 0 ? (
-        <View style={{ marginTop: 8 }}>
-          <Note tone="mint" title="Sin coincidencias exactas">
-            0 coincidencias exactas. Intenta con otro texto o elige un campus.
-          </Note>
-        </View>
-      ) : null}
-
       {uniDropdownOpen ? (
-        <View style={styles.uniDropdownPanel}>
+        <AnimatedReveal>
+          <View style={styles.uniDropdownPanel}>
           {isLoadingUniversities ? (
             <View style={styles.uniDropdownLoading}>
               <ActivityIndicator size="small" color={colors.coral} />
@@ -1830,7 +1799,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               ))}
             </ScrollView>
           )}
-        </View>
+          </View>
+        </AnimatedReveal>
       ) : null}
     </View>
   );
@@ -2277,35 +2247,45 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             />
             {renderNotificationsBellBtn()}
           </View>
-        ) : null}
-        <PageHeader
-          showBrandBar={isGuest}
-          title="¿Dónde vas a estudiar?"
-          subtitle={
-            isGuest
-              ? "Selecciona tu universidad para ver espacios cercanos."
-              : "Busca tu universidad o toca el mapa para explorar el campus."
-          }
-          onBack={
-            changingUni && selectedUniversity
-              ? () => setChangingUni(false)
-              : isGuest
-                ? () => {
-                    resetGuestExplorationFilters();
-                    setPreviousUniversity(null);
-                    setShowNoCampusAiSearch(false);
-                    setSelectedUniversity(null);
-                    setChangingUni(false);
-                    navigation.navigate("Welcome");
-                  }
-                : undefined
-          }
-        />
+        ) : (
+          <PageHeader
+            showBrandBar
+            title="¿Dónde vas a estudiar?"
+            subtitle="Selecciona tu universidad para ver espacios cercanos."
+            onBack={() => {
+              resetGuestExplorationFilters();
+              setPreviousUniversity(null);
+              setSelectedUniversity(null);
+              setChangingUni(false);
+              navigation.navigate("Welcome");
+            }}
+          />
+        )}
         <ScrollView
           style={styles.flex}
           contentContainerStyle={styles.body}
           keyboardShouldPersistTaps="handled"
         >
+          {!isGuest ? (
+            <View style={styles.uniSelectHeading}>
+              {changingUni && selectedUniversity ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Volver"
+                  onPress={() => setChangingUni(false)}
+                  style={styles.uniInlineBackBtn}
+                >
+                  <Icon name="arrow" size={16} color={colors.ink} />
+                </Pressable>
+              ) : null}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.uniSelectTitle}>¿Dónde vas a estudiar?</Text>
+                <Text style={styles.uniSelectSub}>
+                  Selecciona tu campus por siglas, nombre o ciudad.
+                </Text>
+              </View>
+            </View>
+          ) : null}
           {previousUniversity ? (
             <Pressable
               accessibilityRole="button"
@@ -2328,25 +2308,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               height={240}
               centerCoord={previewCoord}
               onMapInteract={collapseUniversityDropdown}
-              universityMarkers={filteredUnis.map((u, idx) => ({
-                id: u.id,
-                siglas: u.siglas,
-                nombre: u.nombre,
-                latitud: u.latitud,
-                longitud: u.longitud,
-                selected: idx === 0,
-              }))}
-              onSelectUniversityMarker={(marker) => {
-                const found = universities.find((u) => u.id === marker.id);
-                if (found) {
-                  handleSelectUni(found);
-                }
-              }}
             />
             <Text style={styles.uniMapCaption}>
               {universitiesFromServer
-                ? "Catálogo conectado al servidor UniHome · Pellizca con 2 dedos o toca un marcador."
-                : "Vista referencial del campus seleccionado · Pellizca con 2 dedos o toca un marcador."}
+                ? "Catálogo conectado al servidor UniHome · Pellizca con 2 dedos o arrastra."
+                : "Vista referencial del campus seleccionado · Pellizca con 2 dedos o arrastra."}
             </Text>
           </View>
         </ScrollView>
@@ -2739,7 +2705,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
           {/* Panel de filtros */}
           {filtersOpen ? (
-            <View style={styles.filterPanel}>
+            <AnimatedReveal>
+              <View style={styles.filterPanel}>
               <Field label="Precio máximo mensual">
                 <Choice
                   options={["Sin límite", "$3,500", "$4,200", "$5,000"]}
@@ -2813,7 +2780,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Button variant="secondary" size="sm" onPress={clearFilters}>
                 Limpiar filtros
               </Button>
-            </View>
+              </View>
+            </AnimatedReveal>
           ) : null}
 
           <View style={styles.sourceHintRow}>
@@ -2853,12 +2821,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           ) : null}
 
           {isLoadingExploration ? (
-            <View style={styles.uniDropdownLoading}>
-              <ActivityIndicator size="small" color={colors.coral} />
-              <Text style={styles.uniDropdownLoadingText}>
-                Actualizando alojamientos y mapa...
-              </Text>
-            </View>
+            <SkeletonList count={3} label="Actualizando alojamientos y mapa..." />
           ) : null}
 
           {!explorationError &&
@@ -3128,22 +3091,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             />
           }
         >
-          <View style={styles.heroHeaderCoral}>
-            <View style={styles.heroIconCoral}>
-              <Icon name="chat" size={20} color={colors.coralDark} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.heroHeaderTitle} numberOfLines={1}>
-                Mensajes y visitas
-              </Text>
-              <Text style={styles.heroHeaderSubCoral}>
-                {isApprovedLandlord
-                  ? "Conversaciones con estudiantes interesados y seguimiento de visitas."
-                  : "Conversaciones directas con arrendadores y seguimiento de visitas."}
-              </Text>
-            </View>
-          </View>
-
           {/* Segmented Control Chats | Visitas */}
           <View style={[styles.segmented, { marginBottom: 14 }]}>
             <Pressable
@@ -3240,12 +3187,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               ) : null}
 
               {loadingConversations ? (
-                <View style={styles.uniDropdownLoading}>
-                  <ActivityIndicator size="large" color={colors.coral} />
-                  <Text style={styles.uniDropdownLoadingText}>
-                    Cargando conversaciones...
-                  </Text>
-                </View>
+                <SkeletonList count={3} label="Cargando conversaciones..." />
               ) : conversations.length === 0 ? (
                 <View style={[styles.emptyCard, { marginBottom: 18 }]}>
                   <Icon name="chat" size={28} color={colors.coralDark} />
@@ -3762,20 +3704,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       {/* Pestaña Mi Perfil ("/perfil" conectada a EP-M02-01) — Opción A (Hero cálido) */}
       {activeTab === "perfil" ? (
         <ScrollView style={styles.flex} contentContainerStyle={styles.body}>
-          <View style={styles.heroHeaderWarm}>
-            <View style={styles.heroIconCoral}>
-              <Icon name="user" size={20} color={colors.coralDark} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.heroHeaderTitle} numberOfLines={1}>
-                Mi perfil
-              </Text>
-              <Text style={styles.heroHeaderSubWarm}>
-                Administra tu cuenta, favoritos, publicaciones y preferencias.
-              </Text>
-            </View>
-          </View>
-
           <View style={styles.profileCard}>
             <View style={styles.avatarCircle}>
               <Text style={styles.avatarInitial}>{initialsOf(displayName)}</Text>
@@ -5399,6 +5327,32 @@ const styles = StyleSheet.create({
   },
   pricePinTextActive: {
     color: colors.white,
+  },
+  uniSelectHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 12,
+  },
+  uniInlineBackBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.slate200,
+    backgroundColor: colors.white,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  uniSelectTitle: {
+    fontSize: 19,
+    fontWeight: "800",
+    color: colors.ink,
+  },
+  uniSelectSub: {
+    fontSize: 12.5,
+    color: colors.slate500,
+    marginTop: 2,
   },
   pressScaleDown: {
     transform: [{ scale: 0.97 }],
