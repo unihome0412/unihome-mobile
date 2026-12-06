@@ -1610,6 +1610,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     displayedListings[0];
 
   const handleStartChangeUniversity = useCallback(() => {
+    setActiveTab("explorar");
     skipAutoHydrateRef.current = true;
     clearAiSearch();
     setPreviousUniversity(selectedUniversity);
@@ -1905,9 +1906,12 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       <TouchableOpacity
         accessibilityRole="tab"
         accessibilityState={{
-          selected: activeTab === "explorar" && !changingUni && Boolean(selectedUniversity),
+          selected: activeTab === "explorar" && !changingUni,
         }}
-        style={styles.tabItem}
+        style={[
+          styles.tabItem,
+          activeTab === "explorar" && !changingUni ? styles.tabItemActive : null,
+        ]}
         onPress={() => {
           ensureSelectedUniversity();
           setActiveTab("explorar");
@@ -1916,7 +1920,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <View
           style={[
             styles.tabActivePill,
-            activeTab === "explorar" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "explorar" && !changingUni
               ? styles.tabActivePillVisible
               : null,
           ]}
@@ -1925,7 +1929,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           name="compass"
           size={20}
           color={
-            activeTab === "explorar" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "explorar" && !changingUni
               ? colors.coralDark
               : colors.slate
           }
@@ -1933,7 +1937,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <Text
           style={[
             styles.tabLabel,
-            activeTab === "explorar" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "explorar" && !changingUni
               ? styles.tabLabelActive
               : null,
           ]}
@@ -1952,11 +1956,15 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 : "Espacios"
             }
             accessibilityState={{
-              selected: activeTab === "espacios" && !changingUni,
+              selected: activeTab === "espacios",
             }}
-            style={styles.tabItem}
+            style={[
+              styles.tabItem,
+              activeTab === "espacios" ? styles.tabItemActive : null,
+            ]}
             onPress={() => {
               ensureSelectedUniversity();
+              setChangingUni(false);
               setActiveTab("espacios");
               void checkUnreadAlerts();
             }}
@@ -1964,7 +1972,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <View
               style={[
                 styles.tabActivePill,
-                activeTab === "espacios" && !changingUni
+                activeTab === "espacios"
                   ? styles.tabActivePillVisible
                   : null,
               ]}
@@ -1974,7 +1982,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 name="building"
                 size={20}
                 color={
-                  activeTab === "espacios" && !changingUni
+                  activeTab === "espacios"
                     ? colors.coralDark
                     : colors.slate
                 }
@@ -1990,7 +1998,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Text
               style={[
                 styles.tabLabel,
-                activeTab === "espacios" && !changingUni
+                activeTab === "espacios"
                   ? styles.tabLabelActive
                   : null,
               ]}
@@ -2004,18 +2012,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             accessibilityRole="tab"
             accessibilityLabel="Cobros"
             accessibilityState={{
-              selected: activeTab === "cobros" && !changingUni,
+              selected: activeTab === "cobros",
             }}
-            style={styles.tabItem}
+            style={[
+              styles.tabItem,
+              activeTab === "cobros" ? styles.tabItemActive : null,
+            ]}
             onPress={() => {
               ensureSelectedUniversity();
+              setChangingUni(false);
               setActiveTab("cobros");
             }}
           >
             <View
               style={[
                 styles.tabActivePill,
-                activeTab === "cobros" && !changingUni
+                activeTab === "cobros"
                   ? styles.tabActivePillVisible
                   : null,
               ]}
@@ -2024,7 +2036,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               name="wallet"
               size={20}
               color={
-                activeTab === "cobros" && !changingUni
+                activeTab === "cobros"
                   ? colors.coralDark
                   : colors.slate
               }
@@ -2032,7 +2044,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Text
               style={[
                 styles.tabLabel,
-                activeTab === "cobros" && !changingUni
+                activeTab === "cobros"
                   ? styles.tabLabelActive
                   : null,
               ]}
@@ -2048,18 +2060,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             accessibilityRole="tab"
             accessibilityLabel="Favoritos"
             accessibilityState={{
-              selected: activeTab === "favoritos" && !changingUni,
+              selected: activeTab === "favoritos",
             }}
-            style={styles.tabItem}
+            style={[
+              styles.tabItem,
+              activeTab === "favoritos" ? styles.tabItemActive : null,
+            ]}
             onPress={() => {
               ensureSelectedUniversity();
+              setChangingUni(false);
               setActiveTab("favoritos");
             }}
           >
             <View
               style={[
                 styles.tabActivePill,
-                activeTab === "favoritos" && !changingUni
+                activeTab === "favoritos"
                   ? styles.tabActivePillVisible
                   : null,
               ]}
@@ -2068,7 +2084,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               name="heart"
               size={20}
               color={
-                activeTab === "favoritos" && !changingUni
+                activeTab === "favoritos"
                   ? colors.coralDark
                   : colors.slate
               }
@@ -2076,7 +2092,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Text
               style={[
                 styles.tabLabel,
-                activeTab === "favoritos" && !changingUni
+                activeTab === "favoritos"
                   ? styles.tabLabelActive
                   : null,
               ]}
@@ -2091,18 +2107,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               accessibilityRole="tab"
               accessibilityLabel="Mi renta"
               accessibilityState={{
-                selected: activeTab === "cobros" && !changingUni,
+                selected: activeTab === "cobros",
               }}
-              style={styles.tabItem}
+              style={[
+                styles.tabItem,
+                activeTab === "cobros" ? styles.tabItemActive : null,
+              ]}
               onPress={() => {
                 ensureSelectedUniversity();
+                setChangingUni(false);
                 setActiveTab("cobros");
               }}
             >
               <View
                 style={[
                   styles.tabActivePill,
-                  activeTab === "cobros" && !changingUni
+                  activeTab === "cobros"
                     ? styles.tabActivePillVisible
                     : null,
                 ]}
@@ -2111,7 +2131,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 name="wallet"
                 size={20}
                 color={
-                  activeTab === "cobros" && !changingUni
+                  activeTab === "cobros"
                     ? colors.coralDark
                     : colors.slate
                 }
@@ -2119,7 +2139,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Text
                 style={[
                   styles.tabLabel,
-                  activeTab === "cobros" && !changingUni
+                  activeTab === "cobros"
                     ? styles.tabLabelActive
                     : null,
                 ]}
@@ -2140,18 +2160,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             : "Mensajes"
         }
         accessibilityState={{
-          selected: activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity),
+          selected: activeTab === "mensajes",
         }}
-        style={styles.tabItem}
+        style={[
+          styles.tabItem,
+          activeTab === "mensajes" ? styles.tabItemActive : null,
+        ]}
         onPress={() => {
           ensureSelectedUniversity();
+          setChangingUni(false);
           setActiveTab("mensajes");
         }}
       >
         <View
           style={[
             styles.tabActivePill,
-            activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "mensajes"
               ? styles.tabActivePillVisible
               : null,
           ]}
@@ -2161,7 +2185,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             name="chat"
             size={20}
             color={
-              activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity)
+              activeTab === "mensajes"
                 ? colors.coralDark
                 : colors.slate
             }
@@ -2177,7 +2201,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <Text
           style={[
             styles.tabLabel,
-            activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "mensajes"
               ? styles.tabLabelActive
               : null,
           ]}
@@ -2190,18 +2214,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       <TouchableOpacity
         accessibilityRole="tab"
         accessibilityState={{
-          selected: activeTab === "perfil" && !changingUni && Boolean(selectedUniversity),
+          selected: activeTab === "perfil",
         }}
-        style={styles.tabItem}
+        style={[
+          styles.tabItem,
+          activeTab === "perfil" ? styles.tabItemActive : null,
+        ]}
         onPress={() => {
           ensureSelectedUniversity();
+          setChangingUni(false);
           setActiveTab("perfil");
         }}
       >
         <View
           style={[
             styles.tabActivePill,
-            activeTab === "perfil" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "perfil"
               ? styles.tabActivePillVisible
               : null,
           ]}
@@ -2210,7 +2238,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           name="user"
           size={20}
           color={
-            activeTab === "perfil" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "perfil"
               ? colors.coralDark
               : colors.slate
           }
@@ -2218,7 +2246,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <Text
           style={[
             styles.tabLabel,
-            activeTab === "perfil" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "perfil"
               ? styles.tabLabelActive
               : null,
           ]}
@@ -2370,11 +2398,27 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     <View style={styles.screen}>
       {!isGuest ? (
         <View style={styles.globalTopBar}>
-          <Image
-            source={logoWide}
-            style={styles.globalTopLogo}
-            resizeMode="contain"
-          />
+          {activeTab === "explorar" ? (
+            <Image
+              source={logoWide}
+              style={styles.globalTopLogo}
+              resizeMode="contain"
+            />
+          ) : (
+            <Text style={styles.compactTopTitle} numberOfLines={1}>
+              {activeTab === "mensajes"
+                ? "Mensajes y visitas"
+                : activeTab === "perfil"
+                  ? "Mi perfil"
+                  : activeTab === "favoritos"
+                    ? "Favoritos"
+                    : activeTab === "espacios"
+                      ? "Mis espacios"
+                      : isApprovedLandlord
+                        ? "Cobros"
+                        : "Mi renta"}
+            </Text>
+          )}
           {renderNotificationsBellBtn()}
         </View>
       ) : null}
@@ -3834,7 +3878,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           ) : null}
 
           <View style={[styles.menuCard, { marginBottom: 14 }]}>
-            {!isAdmin ? (
+            {!isAdmin && !isApprovedLandlord ? (
               <Row
                 icon="school"
                 title="Mi universidad"
@@ -5089,14 +5133,20 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.line,
     backgroundColor: "#ffffff",
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    gap: 4,
   },
   tabItem: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+    paddingVertical: 5,
+    borderRadius: 12,
     gap: 3,
+  },
+  tabItemActive: {
+    backgroundColor: colors.coralSoft,
   },
   tabLabel: {
     fontSize: 11.5,
@@ -5106,6 +5156,13 @@ const styles = StyleSheet.create({
   tabLabelActive: {
     color: colors.coralDark,
     fontWeight: "800",
+  },
+  compactTopTitle: {
+    flex: 1,
+    fontSize: 19,
+    fontWeight: "800",
+    color: colors.ink,
+    marginRight: 12,
   },
   legalCard: {
     marginTop: 14,
@@ -5640,11 +5697,11 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   tabActivePill: {
-    width: 28,
-    height: 3,
+    width: 32,
+    height: 3.5,
     borderRadius: 999,
     backgroundColor: "transparent",
-    marginBottom: 4,
+    marginBottom: 3,
   },
   tabActivePillVisible: {
     backgroundColor: colors.coralDark,

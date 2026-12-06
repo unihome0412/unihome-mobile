@@ -410,8 +410,9 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
     >
       <PageHeader
         title={otherName || "Conversación"}
-        subtitle={unitTitle || "Chat directo en UniHome"}
+        subtitle={unitId || unitTitle ? undefined : "Chat directo en UniHome"}
         onBack={() => navigation.goBack()}
+        showBrandBar={false}
       />
 
       {unitId || unitTitle ? (
@@ -431,17 +432,14 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
             pressed && unitId ? styles.unitContextBarPressed : null,
           ]}
         >
-          <Icon name="building" size={15} color={colors.coralDark} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.unitContextLabel}>Unidad en consulta</Text>
-            <Text style={styles.unitContextTitle} numberOfLines={1}>
-              {unitTitle || "Espacio UniHome"}
-            </Text>
-          </View>
+          <Icon name="building" size={14} color={colors.coralDark} />
+          <Text style={styles.unitContextTitle} numberOfLines={1}>
+            {unitTitle || "Espacio UniHome"}
+          </Text>
           {unitId ? (
             <View style={styles.unitContextAction}>
               <Text style={styles.unitContextActionText}>Ver unidad</Text>
-              <Icon name="chevRight" size={15} color={colors.coralDark} />
+              <Icon name="chevRight" size={14} color={colors.coralDark} />
             </View>
           ) : null}
         </Pressable>
@@ -1505,9 +1503,9 @@ const styles = StyleSheet.create({
   unitContextBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 16,
-    paddingVertical: 9,
+    paddingVertical: 7,
     backgroundColor: colors.coralSoft,
     borderBottomWidth: 1,
     borderBottomColor: "#f3d5d1",
@@ -1515,15 +1513,9 @@ const styles = StyleSheet.create({
   unitContextBarPressed: {
     opacity: 0.8,
   },
-  unitContextLabel: {
-    fontSize: 10.5,
-    fontWeight: "700",
-    color: colors.coralDark,
-    textTransform: "uppercase",
-    letterSpacing: 0.4,
-  },
   unitContextTitle: {
-    fontSize: 13,
+    flex: 1,
+    fontSize: 12.5,
     fontWeight: "700",
     color: colors.ink,
   },
