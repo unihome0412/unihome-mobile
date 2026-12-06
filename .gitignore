@@ -41,6 +41,7 @@ GoogleService-Info.plist
 
 # Testing, coverage and reports
 coverage/
+test-results/
 *.lcov
 reports/
 sbom.cdx.json

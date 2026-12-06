@@ -177,6 +177,12 @@ async function main() {
   );
   console.log("[4/6] Backend en Azure saludable (GET /health/live -> 200)");
 
+  try {
+    runAdb(adbPath, serial, ["reverse", "tcp:8081", "tcp:8081"]);
+  } catch {
+    // No bloquea si se ejecuta contra APK release standalone
+  }
+
   runAdb(adbPath, serial, ["logcat", "-c"]);
   runAdb(adbPath, serial, ["shell", "am", "force-stop", TARGET_PACKAGE]);
   runAdb(adbPath, serial, [
@@ -193,7 +199,7 @@ async function main() {
   const entryWait = await waitForNode(
     adbPath,
     serial,
-    /Explorar sin cuenta|¿Dónde vas a estudiar\?|Cambiar|Explorar|Iniciar sesión/i,
+    /Explorar alojamientos|Explorar sin cuenta|¿Dónde vas a estudiar\?|Cambiar|Explorar|Iniciar sesión/i,
     18000,
   );
   assert(
@@ -205,33 +211,43 @@ async function main() {
     `[5/6] App iniciada correctamente (pantalla detectada: "${entryWait.found.text || entryWait.found.contentDesc}")`,
   );
 
-  // Si aparece pantalla de bienvenida, entrar como invitado a Exploración
-  const guestBtn = findNodeByText(entryWait.nodes, /Explorar sin cuenta/i);
+  // Si aparece pantalla de bienvenida, entrar a Explorar alojamientos (modo invitado)
+  const guestBtn = findNodeByText(entryWait.nodes, /Explorar alojamientos|Explorar sin cuenta/i);
   if (guestBtn) {
     tapNode(adbPath, serial, guestBtn);
-    await sleep(2000);
+    await sleep(2200);
   }
 
-  // Si aparece selector de universidad, elegir UTTT (o primera universidad activa)
+  // Si aparece selector de universidad, elegir un campus desde los chips de distancia real o buscador
   const uniScreen = await waitForNode(
     adbPath,
     serial,
-    /UTTT|Universidad Tecnológica de Tula-Tepeji|Cambiar|Mapa/i,
+    /¿Dónde vas a estudiar\?|Busca tu universidad|ITP ·|Cambiar/i,
     12000,
   );
-  if (
-    uniScreen.found &&
-    /UTTT|Universidad Tecnológica/i.test(uniScreen.found.text || uniScreen.found.contentDesc)
-  ) {
-    const utttNode = findNodeByText(uniScreen.nodes, /UTTT|Universidad Tecnológica/i);
-    if (utttNode) {
-      tapNode(adbPath, serial, utttNode);
-      await sleep(2200);
+  if (uniScreen.found && !/^Cambiar$/i.test(uniScreen.found.text || "")) {
+    const chipUni = findNodeByText(uniScreen.nodes, /ITP ·|UPP ·|UPMH ·|ITSOEH ·/i);
+    if (chipUni) {
+      tapNode(adbPath, serial, chipUni);
+      await sleep(2500);
+    } else {
+      const searchInput = findNodeByText(uniScreen.nodes, /Busca tu universidad/i);
+      if (searchInput) {
+        tapNode(adbPath, serial, searchInput);
+        await sleep(600);
+        runAdb(adbPath, serial, ["shell", "input", "text", "UTTT"]);
+        await sleep(1400);
+        const dropdownWait = await waitForNode(adbPath, serial, /Tula-Tepeji|UTTT/i, 6000);
+        if (dropdownWait.found) {
+          tapNode(adbPath, serial, dropdownWait.found);
+          await sleep(2500);
+        }
+      }
     }
   }
 
   // Verificar vista de Explorar (Mapa / Lista) y alternar entre ambas
-  const exploreWait = await waitForNode(adbPath, serial, /Mapa|Lista/i, 12000);
+  const exploreWait = await waitForNode(adbPath, serial, /^Mapa$|^Lista$|^Cambiar$/i, 14000);
   assert(exploreWait.found, "No se detectaron los controles de Explorar (Mapa / Lista).");
   saveScreenshot(adbPath, serial, "02-explorar-mapa.png");
 
