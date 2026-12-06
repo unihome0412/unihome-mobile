@@ -590,12 +590,13 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
 
     expect(aiSpy).toHaveBeenCalledTimes(1);
 
-    const afterZeroText = collectAllText(tree);
-    expect(afterZeroText).toContain("Lista (0)");
-    expect(afterZeroText).toContain("0 coincidencias exactas.");
-    expect(afterZeroText).toContain("Ver opciones disponibles");
+    const afterFallbackText = collectAllText(tree);
+    expect(afterFallbackText).not.toContain("Lista (0)");
+    expect(afterFallbackText).toContain("Opciones más parecidas");
+    expect(afterFallbackText).toContain("Sin coincidencias exactas.");
+    expect(afterFallbackText).toContain("Ver opciones disponibles");
 
-    // En modo mapa con 0 resultados IA no deben mostrarse pines de precios del catálogo
+    // En modo mapa tras fallback IA se muestran pines con precio y distancia real (ej. $2,400 · 0.3 km)
     const mapTab = tree.root.findAll(
       (n) =>
         typeof n.props?.onPress === "function" &&
@@ -604,12 +605,12 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
     act(() => {
       mapTab[mapTab.length - 1].props.onPress();
     });
-    const mapPinsAfterZero = tree.root.findAll(
+    const mapPinsAfterFallback = tree.root.findAll(
       (n) =>
         typeof n.props?.children === "string" &&
-        /^\$\d/.test(n.props.children)
+        /^\$\d[\d,]* · \d+(\.\d+)? km$/.test(n.props.children)
     );
-    expect(mapPinsAfterZero).toHaveLength(0);
+    expect(mapPinsAfterFallback.length).toBeGreaterThan(0);
 
     // Tocar "Ver opciones disponibles" restaura el catálogo
     const restoreBtn = tree.root.findAll(
@@ -623,7 +624,7 @@ describe("Modo Exploración Invitado (Guest Exploration & Login Resumption)", ()
       restoreBtn[restoreBtn.length - 1].props.onPress();
     });
 
-    expect(collectAllText(tree)).not.toContain("0 coincidencias exactas.");
+    expect(collectAllText(tree)).not.toContain("Opciones más parecidas");
 
     aiSpy.mockRestore();
     act(() => {

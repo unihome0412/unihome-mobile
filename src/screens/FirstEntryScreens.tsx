@@ -314,7 +314,10 @@ export function rankPartialAiMatches(
       score += 2;
     }
 
-    if (targetKm !== undefined && item.km <= targetKm) score += 1;
+    if (targetKm !== undefined) {
+      if (item.km <= targetKm) score += 2;
+      else if (item.km <= targetKm * 1.5) score += 1;
+    }
 
     for (const grp of requestedAmenities) {
       const hayAmenity = `${normServices} ${normEquip} ${normZone}`;
@@ -357,11 +360,20 @@ export function rankPartialAiMatches(
   return pool
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      if (a.priceDelta !== b.priceDelta) return a.priceDelta - b.priceDelta;
-      return a.item.km - b.item.km;
+      const prioritizePrice = (targetPrice !== undefined || wantsCheap) && !wantsNear;
+      if (prioritizePrice && a.priceDelta !== b.priceDelta) {
+        return a.priceDelta - b.priceDelta;
+      }
+      if (a.item.km !== b.item.km) return a.item.km - b.item.km;
+      return a.priceDelta - b.priceDelta;
     })
     .slice(0, 6)
     .map((entry) => entry.item);
+}
+
+function formatCompactPinDistance(km: number): string {
+  if (!Number.isFinite(km) || km < 0) return "";
+  return km >= 10 ? `${Math.round(km)} km` : `${km.toFixed(1)} km`;
 }
 
 export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route }) => {
@@ -494,6 +506,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResults, setAiResults] = useState<ListingItem[] | null>(null);
+  const [aiIsPartialFallback, setAiIsPartialFallback] = useState(false);
   const [aiLastFilters, setAiLastFilters] = useState<FiltrosIaAplicadosResponse | null>(null);
 
   const clearAiSearch = useCallback(() => {
@@ -501,6 +514,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setAiSummary(null);
     setAiError(null);
     setAiResults(null);
+    setAiIsPartialFallback(false);
     setAiLastFilters(null);
   }, []);
 
@@ -1155,10 +1169,35 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           return mapTarjetaResponseToListing(dto, idx, itemCoord, activeUniCoord);
         })
         .filter((item) => item.status !== "Ocupada");
-      setAiSummary(res.resumen);
-      setAiResults(mapped);
       setAiLastFilters(res.filtrosAplicados ?? null);
-      setSelectedPinId(mapped[0]?.id ?? null);
+      if (mapped.length > 0) {
+        setAiIsPartialFallback(false);
+        setAiSummary(
+          res.resumen ||
+            `${mapped.length} ${mapped.length === 1 ? "coincidencia exacta" : "coincidencias exactas"} encontradas.`
+        );
+        setAiResults(mapped);
+        setSelectedPinId(mapped[0].id);
+      } else {
+        const fallbackMatches = rankPartialAiMatches(
+          resolvedListings,
+          res.filtrosAplicados ?? null,
+          trimmed
+        );
+        if (fallbackMatches.length > 0) {
+          setAiIsPartialFallback(true);
+          setAiResults(fallbackMatches);
+          setSelectedPinId(fallbackMatches[0].id);
+          setAiSummary(
+            `Sin coincidencias exactas. Mostrando ${fallbackMatches.length} ${fallbackMatches.length === 1 ? "opción más parecida" : "opciones más parecidas"} a lo que pediste, ordenadas por coincidencia y cercanía.`
+          );
+        } else {
+          setAiIsPartialFallback(false);
+          setAiSummary(res.resumen);
+          setAiResults([]);
+          setSelectedPinId(null);
+        }
+      }
       if (!selectedUniversity || changingUni) {
         const appliedUniId = res.filtrosAplicados?.universidadId;
         const appliedUniName = res.filtrosAplicados?.universidadNombre?.trim().toLowerCase();
@@ -2206,7 +2245,24 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 {aiError ? (
                   <Text style={styles.aiSearchError}>{aiError}</Text>
                 ) : null}
-                {aiResults !== null && aiResults.length === 0 ? (
+                {aiIsPartialFallback && aiResults && aiResults.length > 0 ? (
+                  <View style={styles.aiSummaryWrap}>
+                    <Note tone="mint" title="Opciones más parecidas">
+                      {aiSummary ||
+                        `Mostrando ${aiResults.length} opciones más parecidas a tu búsqueda.`}
+                    </Note>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        full={false}
+                        onPress={clearAiSearch}
+                      >
+                        Ver opciones disponibles
+                      </Button>
+                    </View>
+                  </View>
+                ) : aiResults !== null && aiResults.length === 0 ? (
                   <View style={styles.aiSummaryWrap}>
                     <Note tone="mint" title="Sin coincidencias exactas">
                       {`0 coincidencias exactas. Hay ${filteredListings.length} ${filteredListings.length === 1 ? "alojamiento disponible" : "alojamientos disponibles"} cerca de ${activeUniversity.siglas}.`}
@@ -2218,6 +2274,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                           size="sm"
                           full={false}
                           onPress={() => {
+                            setAiIsPartialFallback(true);
                             setAiResults(aiPartialMatches);
                             setSelectedPinId(aiPartialMatches[0].id);
                             setAiSummary(
@@ -2520,14 +2577,32 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                           price: item.price,
                           latitud: item.latitud!,
                           longitud: item.longitud!,
+                          distanceKm: calculateDistanceKm(
+                            item.latitud!,
+                            item.longitud!,
+                            activeUniCoord.latitud,
+                            activeUniCoord.longitud
+                          ),
                         }))
                     : mapPins.length > 0
-                      ? mapPins.map((pin) => ({
-                          id: pin.id,
-                          price: pin.precioMensualMxn,
-                          latitud: pin.latitud,
-                          longitud: pin.longitud,
-                        }))
+                      ? mapPins
+                          .filter(
+                            (pin) =>
+                              activeFilterCount === 0 ||
+                              filteredListings.some((item) => item.id === pin.id)
+                          )
+                          .map((pin) => ({
+                            id: pin.id,
+                            price: pin.precioMensualMxn,
+                            latitud: pin.latitud,
+                            longitud: pin.longitud,
+                            distanceKm: calculateDistanceKm(
+                              pin.latitud,
+                              pin.longitud,
+                              activeUniCoord.latitud,
+                              activeUniCoord.longitud
+                            ),
+                          }))
                       : filteredListings
                           .filter(
                             (item) =>
@@ -2538,17 +2613,29 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                             price: item.price,
                             latitud: item.latitud!,
                             longitud: item.longitud!,
+                            distanceKm: calculateDistanceKm(
+                              item.latitud!,
+                              item.longitud!,
+                              activeUniCoord.latitud,
+                              activeUniCoord.longitud
+                            ),
                           }))
                   ).map((item, idx) => {
                     const isSelected = selectedPinListing?.id === item.id;
+                    const distLabel = formatCompactPinDistance(item.distanceKm);
+                    const pinLabel = distLabel
+                      ? `$${item.price.toLocaleString("en-US")} · ${distLabel}`
+                      : `$${item.price.toLocaleString("en-US")}`;
                     return (
                       <CampusMapGeoPin
                         key={item.id}
                         latitud={item.latitud}
                         longitud={item.longitud}
+                        style={isSelected ? { zIndex: 20 } : undefined}
                       >
                         <Pressable
                           accessibilityRole="button"
+                          accessibilityLabel={`Alojamiento ${pinLabel}`}
                           onPress={() => void handleSelectPin(item.id, idx)}
                           style={[
                             styles.pricePin,
@@ -2556,12 +2643,13 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                           ]}
                         >
                           <Text
+                            numberOfLines={1}
                             style={[
                               styles.pricePinText,
                               isSelected ? styles.pricePinTextActive : null,
                             ]}
                           >
-                            ${item.price.toLocaleString("en-US")}
+                            {pinLabel}
                           </Text>
                         </Pressable>
                       </CampusMapGeoPin>
@@ -2583,8 +2671,15 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                         <Text style={styles.myPrivatePinBadge} numberOfLines={1}>
                           {myMapPin.etiqueta}
                         </Text>
-                        <Text style={styles.myPrivatePinPrice}>
-                          ${myMapPin.precioMensualMxn.toLocaleString("en-US")}
+                        <Text style={styles.myPrivatePinPrice} numberOfLines={1}>
+                          {`$${myMapPin.precioMensualMxn.toLocaleString("en-US")} · ${formatCompactPinDistance(
+                            calculateDistanceKm(
+                              myMapPin.latitud,
+                              myMapPin.longitud,
+                              activeUniCoord.latitud,
+                              activeUniCoord.longitud
+                            )
+                          )}`}
                         </Text>
                       </Pressable>
                     </CampusMapGeoPin>
@@ -4972,26 +5067,29 @@ const styles = StyleSheet.create({
     color: colors.coralDark,
   },
   pricePin: {
-    marginLeft: -28,
+    marginLeft: -44,
     marginTop: -14,
     borderRadius: 999,
     borderWidth: 1.5,
     borderColor: colors.coralDark,
     backgroundColor: colors.white,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
     shadowColor: "#0f172a",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.16,
     shadowRadius: 4,
     elevation: 3,
+    zIndex: 5,
   },
   pricePinActive: {
     backgroundColor: colors.coralDark,
     borderColor: colors.white,
+    elevation: 6,
+    zIndex: 20,
   },
   pricePinText: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: "800",
     color: colors.ink,
   },
