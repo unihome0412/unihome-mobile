@@ -660,12 +660,14 @@ export interface FavoritesContentProps {
   };
   embedded?: boolean;
   onExplore?: () => void;
+  headerRight?: React.ReactNode;
 }
 
 export const FavoritesContent: React.FC<FavoritesContentProps> = ({
   navigation,
   embedded = false,
   onExplore,
+  headerRight,
 }) => {
   const { listings, favoriteIds, toggleFavorite, refreshFavorites } = useAppData();
   const [notice, setNotice] = useState<string | null>(null);
@@ -704,6 +706,7 @@ export const FavoritesContent: React.FC<FavoritesContentProps> = ({
                 Espacios que te imaginas como hogar.
               </Text>
             </View>
+            {headerRight ?? null}
           </View>
         ) : null}
 

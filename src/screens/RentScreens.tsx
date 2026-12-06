@@ -240,6 +240,7 @@ export interface RentSummaryContentProps {
   isLinkedTenant: boolean;
   embedded?: boolean;
   onOpenSpaces?: () => void;
+  headerRight?: React.ReactNode;
 }
 
 /**
@@ -255,6 +256,7 @@ export const RentSummaryContent: React.FC<RentSummaryContentProps> = ({
   isLinkedTenant,
   embedded = false,
   onOpenSpaces,
+  headerRight,
 }) => {
   const appData = useOptionalAppData();
   const [periodo, setPeriodo] = useState(getCurrentPeriodo);
@@ -474,6 +476,7 @@ export const RentSummaryContent: React.FC<RentSummaryContentProps> = ({
               </Text>
               <Text style={styles.embeddedSub}>{headerSubtitle}</Text>
             </View>
+            {headerRight ?? null}
           </View>
         ) : null}
         <PeriodSelector

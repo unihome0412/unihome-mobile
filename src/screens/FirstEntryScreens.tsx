@@ -2362,29 +2362,13 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
   return (
     <View style={styles.screen}>
-      {!isGuest ? (
+      {!isGuest && activeTab === "explorar" ? (
         <View style={styles.globalTopBar}>
-          {activeTab === "explorar" ? (
-            <Image
-              source={logoWide}
-              style={styles.globalTopLogo}
-              resizeMode="contain"
-            />
-          ) : (
-            <Text style={styles.compactTopTitle} numberOfLines={1}>
-              {activeTab === "mensajes"
-                ? "Mensajes y visitas"
-                : activeTab === "perfil"
-                  ? "Mi perfil"
-                  : activeTab === "favoritos"
-                    ? "Favoritos"
-                    : activeTab === "espacios"
-                      ? "Mis espacios"
-                      : isApprovedLandlord
-                        ? "Cobros"
-                        : "Mi renta"}
-            </Text>
-          )}
+          <Image
+            source={logoWide}
+            style={styles.globalTopLogo}
+            resizeMode="contain"
+          />
           {renderNotificationsBellBtn()}
         </View>
       ) : null}
@@ -3059,12 +3043,17 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           navigation={navigation}
           embedded
           onExplore={() => setActiveTab("explorar")}
+          headerRight={renderNotificationsBellBtn()}
         />
       ) : null}
 
       {/* Pestaña Espacios (Arrendador, mantiene tabBar visible) */}
       {activeTab === "espacios" && isApprovedLandlord ? (
-        <MyPropertiesContent navigation={navigation} embedded />
+        <MyPropertiesContent
+          navigation={navigation}
+          embedded
+          headerRight={renderNotificationsBellBtn()}
+        />
       ) : null}
 
       {/* Pestaña Cobros (Arrendador) / Mi renta (Estudiante vinculado), mantiene tabBar visible */}
@@ -3075,6 +3064,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           isLinkedTenant={isLinkedTenant}
           embedded
           onOpenSpaces={() => setActiveTab("espacios")}
+          headerRight={renderNotificationsBellBtn()}
         />
       ) : null}
 
@@ -3091,6 +3081,23 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             />
           }
         >
+          <View style={styles.heroHeaderCoral}>
+            <View style={styles.heroIconCoral}>
+              <Icon name="chat" size={20} color={colors.coralDark} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.heroHeaderTitle} numberOfLines={1}>
+                Mensajes y visitas
+              </Text>
+              <Text style={styles.heroHeaderSubCoral}>
+                {isApprovedLandlord
+                  ? "Conversaciones con estudiantes interesados y seguimiento de visitas."
+                  : "Conversaciones directas con arrendadores y seguimiento de visitas."}
+              </Text>
+            </View>
+            {renderNotificationsBellBtn()}
+          </View>
+
           {/* Segmented Control Chats | Visitas */}
           <View style={[styles.segmented, { marginBottom: 14 }]}>
             <Pressable
@@ -3704,6 +3711,21 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       {/* Pestaña Mi Perfil ("/perfil" conectada a EP-M02-01) — Opción A (Hero cálido) */}
       {activeTab === "perfil" ? (
         <ScrollView style={styles.flex} contentContainerStyle={styles.body}>
+          <View style={styles.heroHeaderWarm}>
+            <View style={styles.heroIconCoral}>
+              <Icon name="user" size={20} color={colors.coralDark} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.heroHeaderTitle} numberOfLines={1}>
+                Mi perfil
+              </Text>
+              <Text style={styles.heroHeaderSubWarm}>
+                Administra tu cuenta, favoritos, publicaciones y preferencias.
+              </Text>
+            </View>
+            {renderNotificationsBellBtn()}
+          </View>
+
           <View style={styles.profileCard}>
             <View style={styles.avatarCircle}>
               <Text style={styles.avatarInitial}>{initialsOf(displayName)}</Text>
