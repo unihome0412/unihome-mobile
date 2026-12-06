@@ -22,6 +22,7 @@ import { ListingCard } from "../components/ListingCard";
 import {
   Button,
   CampusMap,
+  CampusMapGeoPin,
   Choice,
   Field,
   Icon,
@@ -29,6 +30,7 @@ import {
   Note,
   PageHeader,
   Row,
+  SkeletonList,
   Tag,
 } from "../components/ui";
 import {
@@ -48,15 +50,25 @@ import {
 import { SelectedUniversity, useAuth } from "../context/AuthContext";
 import {
   ACCOUNT_LABEL_TO_UI,
+  calculateDistanceKm,
   getListingImageSource,
   initialsOf,
   kmText,
   type ListingItem,
   mapTarjetaResponseToListing,
   money,
+  resolveUniversityCoords,
   toParaQuienEnum,
+  travelText,
   type UniversityCatalogItem,
+  unprojectMapToLatLng,
 } from "../data/listingsCatalog";
+import {
+  DEFAULT_UTTT_COORD,
+  type GeoCoord,
+  type MapProjectionOptions,
+  projectLatLngToMap,
+} from "../utils/geoMap";
 import {
   ApiError,
   authApi,
@@ -78,22 +90,15 @@ const UUID_REGEX =
 export function latLngToMapPercent(
   latitud: number,
   longitud: number,
-  index = 0
+  center: GeoCoord = DEFAULT_UTTT_COORD,
+  options?: MapProjectionOptions
 ): [number, number] {
-  const rawLeft = Math.round(50 + (longitud - -99.342) / 0.0004);
-  const rawTop = Math.round(50 + (latitud - 20.056) / 0.0004);
-  if (rawLeft >= 12 && rawLeft <= 86 && rawTop >= 14 && rawTop <= 84) {
-    return [rawLeft, rawTop];
-  }
-  const fallbackPositions: [number, number][] = [
-    [28, 36],
-    [64, 32],
-    [42, 66],
-    [72, 62],
-    [24, 70],
-    [56, 46],
-  ];
-  return fallbackPositions[Math.abs(index) % fallbackPositions.length];
+  const projected = projectLatLngToMap(
+    { latitud, longitud },
+    center,
+    options
+  );
+  return [projected.leftPercent, projected.topPercent];
 }
 
 type FirstEntryProps = NativeStackScreenProps<
@@ -310,7 +315,10 @@ export function rankPartialAiMatches(
       score += 2;
     }
 
-    if (targetKm !== undefined && item.km <= targetKm) score += 1;
+    if (targetKm !== undefined) {
+      if (item.km <= targetKm) score += 2;
+      else if (item.km <= targetKm * 1.5) score += 1;
+    }
 
     for (const grp of requestedAmenities) {
       const hayAmenity = `${normServices} ${normEquip} ${normZone}`;
@@ -353,11 +361,330 @@ export function rankPartialAiMatches(
   return pool
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      if (a.priceDelta !== b.priceDelta) return a.priceDelta - b.priceDelta;
-      return a.item.km - b.item.km;
+      const prioritizePrice = (targetPrice !== undefined || wantsCheap) && !wantsNear;
+      if (prioritizePrice && a.priceDelta !== b.priceDelta) {
+        return a.priceDelta - b.priceDelta;
+      }
+      if (a.item.km !== b.item.km) return a.item.km - b.item.km;
+      return a.priceDelta - b.priceDelta;
     })
     .slice(0, 6)
     .map((entry) => entry.item);
+}
+
+function formatCompactPinDistance(km: number): string {
+  if (!Number.isFinite(km) || km < 0) return "";
+  return km >= 10 ? `${Math.round(km)} km` : `${km.toFixed(1)} km`;
+}
+
+interface RawMapPinItem {
+  id: string;
+  price: number;
+  latitud: number;
+  longitud: number;
+  distanceKm: number;
+}
+
+function computePinCollisionOffsets(
+  pins: RawMapPinItem[],
+  centerCoord: { latitud: number; longitud: number }
+): (RawMapPinItem & { offsetX: number; offsetY: number })[] {
+  const placed: { leftPct: number; topPct: number }[] = [];
+  return pins.map((pin) => {
+    const projected = projectLatLngToMap(
+      { latitud: pin.latitud, longitud: pin.longitud },
+      centerCoord
+    );
+    let offsetX = 0;
+    let offsetY = 0;
+    let effLeft = projected.leftPercent;
+    let effTop = projected.topPercent;
+
+    // Evitar tapar el pin y etiqueta de la universidad activa en el centro (50%, 50%)
+    if (Math.abs(effLeft - 50) < 13 && effTop > 36 && effTop < 58) {
+      const nudgeY = effTop < 48 ? -26 : 26;
+      offsetY += nudgeY;
+      effTop += nudgeY * 0.32;
+    }
+
+    // Separar pines cercanos entre sí para evitar encimamientos
+    let collisionStep = 0;
+    for (const prev of placed) {
+      if (Math.abs(effLeft - prev.leftPct) < 18 && Math.abs(effTop - prev.topPct) < 9) {
+        collisionStep += 1;
+        const dirX = collisionStep % 2 === 1 ? 1 : -1;
+        const dirY = effTop >= prev.topPct ? 1 : -1;
+        const dxPx = dirX * 18;
+        const dyPx = dirY * (18 + Math.floor((collisionStep - 1) / 2) * 14);
+        offsetX += dxPx;
+        offsetY += dyPx;
+        effLeft += dxPx * 0.28;
+        effTop += dyPx * 0.32;
+      }
+    }
+
+    placed.push({ leftPct: effLeft, topPct: effTop });
+    return { ...pin, offsetX, offsetY };
+  });
+}
+
+function AnimatedMapPin({
+  isSelected,
+  offsetX,
+  offsetY,
+  pinLabel,
+  onPress,
+}: {
+  isSelected: boolean;
+  offsetX: number;
+  offsetY: number;
+  pinLabel: string;
+  onPress: () => void;
+}) {
+  const [scaleAnim] = useState(() => new Animated.Value(isSelected ? 1.08 : 1));
+
+  useEffect(() => {
+    const anim = Animated.spring(scaleAnim, {
+      toValue: isSelected ? 1.08 : 1,
+      friction: 6,
+      tension: 150,
+      useNativeDriver: false,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [isSelected, scaleAnim]);
+
+  return (
+    <Animated.View
+      style={{
+        transform: [
+          { translateX: offsetX },
+          { translateY: offsetY },
+          { scale: scaleAnim },
+        ],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Alojamiento ${pinLabel}`}
+        onPress={onPress}
+        style={[styles.pricePin, isSelected ? styles.pricePinActive : null]}
+      >
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.pricePinText,
+            isSelected ? styles.pricePinTextActive : null,
+          ]}
+        >
+          {pinLabel}
+        </Text>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function AnimatedMapPreviewCard({
+  listing,
+  universitySiglas,
+  isFavorite,
+  onPress,
+  onToggleFavorite,
+}: {
+  listing: ListingItem;
+  universitySiglas: string;
+  isFavorite: boolean;
+  onPress: () => void;
+  onToggleFavorite: () => void;
+}) {
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(12));
+  const [pressScale] = useState(() => new Animated.Value(1));
+  const [heartScale] = useState(() => new Animated.Value(1));
+  const prevFavRef = useRef(isFavorite);
+
+  useEffect(() => {
+    const becameFavorite = !prevFavRef.current && isFavorite;
+    prevFavRef.current = isFavorite;
+    if (!becameFavorite) return;
+    const anim = Animated.sequence([
+      Animated.timing(heartScale, {
+        toValue: 1.24,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+      Animated.spring(heartScale, {
+        toValue: 1,
+        friction: 5,
+        tension: 180,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [heartScale, isFavorite]);
+
+  useEffect(() => {
+    opacity.setValue(0);
+    translateY.setValue(12);
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 210,
+        useNativeDriver: false,
+      }),
+      Animated.spring(translateY, {
+        toValue: 0,
+        friction: 8,
+        tension: 130,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [listing.id, opacity, translateY]);
+
+  const animatePress = (toValue: number) => {
+    Animated.spring(pressScale, {
+      toValue,
+      friction: 7,
+      tension: 180,
+      useNativeDriver: false,
+    }).start();
+  };
+
+  return (
+    <Animated.View
+      style={{
+        opacity,
+        transform: [{ translateY }, { scale: pressScale }],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        onPress={onPress}
+        onPressIn={() => animatePress(0.97)}
+        onPressOut={() => animatePress(1)}
+        style={styles.mapPreviewCard}
+      >
+        <Image
+          source={getListingImageSource(listing.photo)}
+          style={styles.mapPreviewImg}
+          resizeMode="cover"
+        />
+        <View style={styles.mapPreviewBody}>
+          <View style={styles.mapPreviewTop}>
+            <Text style={styles.mapPreviewPrice}>{money(listing.price)}/mes</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Guardar en favoritos"
+              style={styles.mapFavHitbox}
+              onPress={onToggleFavorite}
+            >
+              <Animated.View style={{ transform: [{ scale: heartScale }] }}>
+                <Icon
+                  name="heart"
+                  size={18}
+                  color={isFavorite ? colors.coralDark : colors.slate500}
+                  filled={isFavorite}
+                />
+              </Animated.View>
+            </Pressable>
+          </View>
+          <Text style={styles.mapPreviewTitle} numberOfLines={1}>
+            {listing.name}
+          </Text>
+          <Text style={styles.mapPreviewMeta} numberOfLines={1}>
+            {kmText(listing.km)} de {universitySiglas} · {listing.distance} ·{" "}
+            {listing.gender}
+          </Text>
+          <Text style={styles.mapPreviewCta}>Ver detalle completo →</Text>
+        </View>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function AnimatedReveal({ children }: { children: React.ReactNode }) {
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(-8));
+
+  useEffect(() => {
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: false,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [opacity, translateY]);
+
+  return (
+    <Animated.View style={{ opacity, transform: [{ translateY }] }}>
+      {children}
+    </Animated.View>
+  );
+}
+
+function StaggeredListingCard({
+  index,
+  children,
+}: {
+  index: number;
+  children: React.ReactNode;
+}) {
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(10));
+  const [pressScale] = useState(() => new Animated.Value(1));
+
+  useEffect(() => {
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 210,
+        delay: Math.min(index, 6) * 40,
+        useNativeDriver: false,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 210,
+        delay: Math.min(index, 6) * 40,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [index, opacity, translateY]);
+
+  const animatePress = (toValue: number) => {
+    Animated.spring(pressScale, {
+      toValue,
+      friction: 7,
+      tension: 180,
+      useNativeDriver: false,
+    }).start();
+  };
+
+  return (
+    <Animated.View
+      onTouchStart={() => animatePress(0.97)}
+      onTouchEnd={() => animatePress(1)}
+      onTouchCancel={() => animatePress(1)}
+      style={{
+        opacity,
+        transform: [{ translateY }, { scale: pressScale }],
+      }}
+    >
+      {children}
+    </Animated.View>
+  );
 }
 
 export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route }) => {
@@ -463,7 +790,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     null
   );
   const [changingUni, setChangingUni] = useState(false);
-  const [showNoCampusAiSearch, setShowNoCampusAiSearch] = useState(false);
   const [searchUni, setSearchUni] = useState("");
   const [uniDropdownOpen, setUniDropdownOpen] = useState(!selectedUniversity && !isGuest);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -490,13 +816,55 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResults, setAiResults] = useState<ListingItem[] | null>(null);
+  const [aiIsPartialFallback, setAiIsPartialFallback] = useState(false);
   const [aiLastFilters, setAiLastFilters] = useState<FiltrosIaAplicadosResponse | null>(null);
+
+  const [aiPulseAnim] = useState(() => new Animated.Value(1));
+  const [viewModeAnim] = useState(() => new Animated.Value(1));
+
+  useEffect(() => {
+    if (!aiLoading) {
+      aiPulseAnim.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(aiPulseAnim, {
+          toValue: 0.62,
+          duration: 520,
+          useNativeDriver: false,
+        }),
+        Animated.timing(aiPulseAnim, {
+          toValue: 1,
+          duration: 520,
+          useNativeDriver: false,
+        }),
+      ])
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      aiPulseAnim.setValue(1);
+    };
+  }, [aiLoading, aiPulseAnim]);
+
+  useEffect(() => {
+    viewModeAnim.setValue(0.65);
+    const anim = Animated.timing(viewModeAnim, {
+      toValue: 1,
+      duration: 200,
+      useNativeDriver: false,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [viewMode, viewModeAnim]);
 
   const clearAiSearch = useCallback(() => {
     setAiQuery("");
     setAiSummary(null);
     setAiError(null);
     setAiResults(null);
+    setAiIsPartialFallback(false);
     setAiLastFilters(null);
   }, []);
 
@@ -964,7 +1332,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setSelectedUniversity(selected);
     setPreviousUniversity(null);
     setChangingUni(false);
-    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(false);
     Keyboard.dismiss();
     if (!isGuest) {
@@ -979,11 +1346,88 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     }
   };
 
+  const activeUniversity = selectedUniversity ?? {
+    id: universities[0]?.id ?? "uttt",
+    siglas: universities[0]?.siglas ?? "UTTT",
+    nombre: universities[0]?.nombre ?? "Universidad Tecnológica de Tula-Tepeji",
+    ciudad: universities[0]?.ciudad ?? "Tula de Allende, Hgo.",
+  };
+
+  const activeUniCoord: GeoCoord = useMemo(() => {
+    const found = universities.find((u) => u.id === activeUniversity.id);
+    if (found) {
+      return { latitud: found.latitud, longitud: found.longitud };
+    }
+    return resolveUniversityCoords(activeUniversity.nombre, activeUniversity.id);
+  }, [activeUniversity.id, activeUniversity.nombre, universities]);
+
+  const mapPinById = useMemo(
+    () => new Map(mapPins.map((p) => [p.id, p])),
+    [mapPins]
+  );
+
+  const enrichListingWithRealDistance = useCallback(
+    (item: ListingItem): ListingItem => {
+      const serverPin = mapPinById.get(item.id);
+      const lat =
+        serverPin?.latitud ??
+        item.latitud ??
+        (!item.isFromBackend
+          ? unprojectMapToLatLng(
+              { leftPercent: item.pin[0], topPercent: item.pin[1] },
+              activeUniCoord
+            ).latitud
+          : undefined);
+      const lng =
+        serverPin?.longitud ??
+        item.longitud ??
+        (!item.isFromBackend
+          ? unprojectMapToLatLng(
+              { leftPercent: item.pin[0], topPercent: item.pin[1] },
+              activeUniCoord
+            ).longitud
+          : undefined);
+
+      if (
+        lat !== undefined &&
+        lng !== undefined &&
+        Number.isFinite(lat) &&
+        Number.isFinite(lng)
+      ) {
+        const realKm = calculateDistanceKm(
+          lat,
+          lng,
+          activeUniCoord.latitud,
+          activeUniCoord.longitud
+        );
+        const projected = projectLatLngToMap(
+          { latitud: lat, longitud: lng },
+          activeUniCoord
+        );
+        return {
+          ...item,
+          latitud: lat,
+          longitud: lng,
+          km: realKm,
+          distance: travelText(realKm),
+          pin: [projected.leftPercent, projected.topPercent],
+        };
+      }
+      return item;
+    },
+    [activeUniCoord, mapPinById]
+  );
+
+  const resolvedListings = useMemo(
+    () => listings.map(enrichListingWithRealDistance),
+    [enrichListingWithRealDistance, listings]
+  );
+
   const handleSelectPin = async (unitId: string, fallbackIndex = 0) => {
     collapseUniversityDropdown();
     setSelectedPinId(unitId);
 
-    const localMatch = listings.find((item) => item.id === unitId);
+    const localMatch = resolvedListings.find((item) => item.id === unitId);
     if (localMatch) {
       setSelectedPinCardListing(localMatch);
     }
@@ -992,7 +1436,18 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       setLoadingPinCard(true);
       try {
         const cardDto = await authApi.obtenerTarjetaUnidad(unitId);
-        const mapped = mapTarjetaResponseToListing(cardDto, fallbackIndex);
+        const pin = mapPinById.get(unitId);
+        const itemCoord = pin
+          ? { latitud: pin.latitud, longitud: pin.longitud }
+          : localMatch?.latitud !== undefined && localMatch?.longitud !== undefined
+            ? { latitud: localMatch.latitud, longitud: localMatch.longitud }
+            : null;
+        const mapped = mapTarjetaResponseToListing(
+          cardDto,
+          fallbackIndex,
+          itemCoord,
+          activeUniCoord
+        );
         setSelectedPinCardListing(mapped);
       } catch {
         // Conserva la coincidencia local si falla la red
@@ -1055,12 +1510,43 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         pageSize: 10,
       });
       const mapped = (Array.isArray(res.resultados) ? res.resultados : [])
-        .map((dto, idx) => mapTarjetaResponseToListing(dto, idx))
+        .map((dto, idx) => {
+          const pin = mapPinById.get(dto.id);
+          const itemCoord = pin
+            ? { latitud: pin.latitud, longitud: pin.longitud }
+            : null;
+          return mapTarjetaResponseToListing(dto, idx, itemCoord, activeUniCoord);
+        })
         .filter((item) => item.status !== "Ocupada");
-      setAiSummary(res.resumen);
-      setAiResults(mapped);
       setAiLastFilters(res.filtrosAplicados ?? null);
-      setSelectedPinId(mapped[0]?.id ?? null);
+      if (mapped.length > 0) {
+        setAiIsPartialFallback(false);
+        setAiSummary(
+          res.resumen ||
+            `${mapped.length} ${mapped.length === 1 ? "coincidencia exacta" : "coincidencias exactas"} encontradas.`
+        );
+        setAiResults(mapped);
+        setSelectedPinId(mapped[0].id);
+      } else {
+        const fallbackMatches = rankPartialAiMatches(
+          resolvedListings,
+          res.filtrosAplicados ?? null,
+          trimmed
+        );
+        if (fallbackMatches.length > 0) {
+          setAiIsPartialFallback(true);
+          setAiResults(fallbackMatches);
+          setSelectedPinId(fallbackMatches[0].id);
+          setAiSummary(
+            `Sin coincidencias exactas. Mostrando ${fallbackMatches.length} ${fallbackMatches.length === 1 ? "opción más parecida" : "opciones más parecidas"} a lo que pediste, ordenadas por coincidencia y cercanía.`
+          );
+        } else {
+          setAiIsPartialFallback(false);
+          setAiSummary(res.resumen);
+          setAiResults([]);
+          setSelectedPinId(null);
+        }
+      }
       if (!selectedUniversity || changingUni) {
         const appliedUniId = res.filtrosAplicados?.universidadId;
         const appliedUniName = res.filtrosAplicados?.universidadNombre?.trim().toLowerCase();
@@ -1094,7 +1580,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           setSelectedUniversity(nextUni);
           setPreviousUniversity(null);
           setChangingUni(false);
-          setShowNoCampusAiSearch(false);
           setUniDropdownOpen(false);
           if (!isGuest) {
             void sessionStorage.setSelectedUniversity?.(nextUni, userEmail);
@@ -1121,7 +1606,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     (genderFilter !== "Todos" ? 1 : 0);
 
   const filteredListings = useMemo(() => {
-    const copy = listings.filter((item) => {
+    const copy = resolvedListings.filter((item) => {
       if (item.status === "Ocupada") return false;
       if (maxPrice > 0 && item.price > maxPrice) return false;
       if (maxKm > 0 && item.km > maxKm) return false;
@@ -1139,44 +1624,49 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     return copy;
   }, [
     genderFilter,
-    listings,
+    resolvedListings,
     maxKm,
     maxPrice,
     occupancyFilter,
     sortBy,
   ]);
 
+  const resolvedAiResults = useMemo(
+    () => (aiResults ? aiResults.map(enrichListingWithRealDistance) : null),
+    [aiResults, enrichListingWithRealDistance]
+  );
+
   const displayedListings = useMemo(() => {
-    if (!aiResults) return filteredListings;
+    if (!resolvedAiResults) return filteredListings;
     if (sortBy === "Menor precio") {
-      return [...aiResults].sort((a, b) => a.price - b.price);
+      return [...resolvedAiResults].sort((a, b) => a.price - b.price);
     }
     if (sortBy === "Más cerca") {
-      return [...aiResults].sort((a, b) => a.km - b.km);
+      return [...resolvedAiResults].sort((a, b) => a.km - b.km);
     }
-    return aiResults;
-  }, [aiResults, filteredListings, sortBy]);
+    return resolvedAiResults;
+  }, [resolvedAiResults, filteredListings, sortBy]);
 
   const aiPartialMatches = useMemo(() => {
-    if (aiResults === null || aiResults.length > 0) return [];
-    return rankPartialAiMatches(listings, aiLastFilters, aiQuery);
-  }, [aiLastFilters, aiQuery, aiResults, listings]);
+    if (resolvedAiResults === null || resolvedAiResults.length > 0) return [];
+    return rankPartialAiMatches(resolvedListings, aiLastFilters, aiQuery);
+  }, [aiLastFilters, aiQuery, resolvedAiResults, resolvedListings]);
   const selectedPinListing: ListingItem | undefined =
     (selectedPinCardListing &&
     selectedPinCardListing.id === selectedPinId &&
     displayedListings.some((item) => item.id === selectedPinCardListing.id)
-      ? selectedPinCardListing
+      ? enrichListingWithRealDistance(selectedPinCardListing)
       : undefined) ??
     displayedListings.find((item) => item.id === selectedPinId) ??
     displayedListings[0];
 
   const handleStartChangeUniversity = useCallback(() => {
+    setActiveTab("explorar");
     skipAutoHydrateRef.current = true;
     clearAiSearch();
     setPreviousUniversity(selectedUniversity);
     setSelectedUniversity(null);
     setChangingUni(true);
-    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(true);
     setSearchUni("");
     if (!isGuest) {
@@ -1194,7 +1684,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     setSelectedUniversity(previousUniversity);
     setPreviousUniversity(null);
     setChangingUni(false);
-    setShowNoCampusAiSearch(false);
     setUniDropdownOpen(false);
     if (!isGuest) {
       void sessionStorage.setSelectedUniversity?.(previousUniversity, userEmail);
@@ -1214,120 +1703,40 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
   const renderUniversitySearchDropdown = () => (
     <View style={styles.uniSearchContainer}>
-      <View
-        style={[
-          styles.searchWrap,
-          showNoCampusAiSearch ? styles.searchWrapAiActive : null,
-        ]}
-      >
-        <Icon
-          name="search"
-          size={18}
-          color={showNoCampusAiSearch ? colors.mintDark : colors.slate}
+      <View style={styles.searchWrap}>
+        <Icon name="search" size={18} color={colors.slate} />
+        <TextInput
+          style={styles.searchInput}
+          placeholder="Busca tu universidad por siglas, nombre o ciudad..."
+          placeholderTextColor="#94a3b8"
+          maxLength={100}
+          value={searchUni}
+          onFocus={() => setUniDropdownOpen(true)}
+          onPressIn={() => setUniDropdownOpen(true)}
+          onBlur={() => setUniDropdownOpen(false)}
+          onChangeText={(v) => {
+            setSearchUni(v.slice(0, 100));
+            setUniDropdownOpen(true);
+          }}
         />
-        {showNoCampusAiSearch ? (
-          <>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Ej. cuarto cerca, máx $4,000..."
-              placeholderTextColor="#94a3b8"
-              maxLength={300}
-              value={aiQuery}
-              returnKeyType="search"
-              onSubmitEditing={() => void handleAiSearch()}
-              onChangeText={(text) => {
-                setAiQuery(text.slice(0, 300));
-                if (aiError) setAiError(null);
-              }}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Buscar con IA"
-              disabled={aiLoading}
-              onPress={() => void handleAiSearch()}
-              style={[styles.uniAiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
-            >
-              {aiLoading ? (
-                <ActivityIndicator size="small" color={colors.white} />
-              ) : (
-                <Text style={styles.uniAiSearchBtnText}>Buscar</Text>
-              )}
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Volver a búsqueda de universidades"
-              onPress={() => {
-                setShowNoCampusAiSearch(false);
-                clearAiSearch();
-                setUniDropdownOpen(true);
-              }}
-              style={[styles.uniAiToggleChip, styles.uniAiToggleChipActive]}
-            >
-              <Icon name="search" size={12} color={colors.white} />
-              <Text style={[styles.uniAiToggleChipText, styles.uniAiToggleChipTextActive]}>
-                IA
-              </Text>
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Busca tu universidad por siglas, nombre o ciudad..."
-              placeholderTextColor="#94a3b8"
-              maxLength={100}
-              value={searchUni}
-              onFocus={() => setUniDropdownOpen(true)}
-              onPressIn={() => setUniDropdownOpen(true)}
-              onBlur={() => setUniDropdownOpen(false)}
-              onChangeText={(v) => {
-                setSearchUni(v.slice(0, 100));
-                setUniDropdownOpen(true);
-              }}
-            />
-            {searchUni.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Limpiar búsqueda de universidad"
-                onPress={() => {
-                  setSearchUni("");
-                  setUniDropdownOpen(true);
-                }}
-                style={styles.clearSearchBtn}
-              >
-                <Icon name="x" size={14} color={colors.slate600} />
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Activar búsqueda con IA"
-              onPress={() => {
-                setShowNoCampusAiSearch(true);
-                setUniDropdownOpen(false);
-                setAiError(null);
-              }}
-              style={styles.uniAiToggleChip}
-            >
-              <Icon name="search" size={12} color={colors.mintDark} />
-              <Text style={styles.uniAiToggleChipText}>IA</Text>
-            </Pressable>
-          </>
-        )}
+        {searchUni.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Limpiar búsqueda de universidad"
+            onPress={() => {
+              setSearchUni("");
+              setUniDropdownOpen(true);
+            }}
+            style={styles.clearSearchBtn}
+          >
+            <Icon name="x" size={14} color={colors.slate600} />
+          </Pressable>
+        ) : null}
       </View>
 
-      {showNoCampusAiSearch && aiError ? (
-        <Text style={[styles.aiSearchError, { marginTop: 6 }]}>{aiError}</Text>
-      ) : null}
-      {showNoCampusAiSearch && aiResults !== null && aiResults.length === 0 ? (
-        <View style={{ marginTop: 8 }}>
-          <Note tone="mint" title="Sin coincidencias exactas">
-            0 coincidencias exactas. Intenta con otro texto o elige un campus.
-          </Note>
-        </View>
-      ) : null}
-
       {uniDropdownOpen ? (
-        <View style={styles.uniDropdownPanel}>
+        <AnimatedReveal>
+          <View style={styles.uniDropdownPanel}>
           {isLoadingUniversities ? (
             <View style={styles.uniDropdownLoading}>
               <ActivityIndicator size="small" color={colors.coral} />
@@ -1390,7 +1799,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               ))}
             </ScrollView>
           )}
-        </View>
+          </View>
+        </AnimatedReveal>
       ) : null}
     </View>
   );
@@ -1466,9 +1876,12 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       <TouchableOpacity
         accessibilityRole="tab"
         accessibilityState={{
-          selected: activeTab === "explorar" && !changingUni && Boolean(selectedUniversity),
+          selected: activeTab === "explorar" && !changingUni,
         }}
-        style={styles.tabItem}
+        style={[
+          styles.tabItem,
+          activeTab === "explorar" && !changingUni ? styles.tabItemActive : null,
+        ]}
         onPress={() => {
           ensureSelectedUniversity();
           setActiveTab("explorar");
@@ -1477,7 +1890,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <View
           style={[
             styles.tabActivePill,
-            activeTab === "explorar" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "explorar" && !changingUni
               ? styles.tabActivePillVisible
               : null,
           ]}
@@ -1486,7 +1899,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           name="compass"
           size={20}
           color={
-            activeTab === "explorar" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "explorar" && !changingUni
               ? colors.coralDark
               : colors.slate
           }
@@ -1494,7 +1907,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <Text
           style={[
             styles.tabLabel,
-            activeTab === "explorar" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "explorar" && !changingUni
               ? styles.tabLabelActive
               : null,
           ]}
@@ -1513,11 +1926,15 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 : "Espacios"
             }
             accessibilityState={{
-              selected: activeTab === "espacios" && !changingUni,
+              selected: activeTab === "espacios",
             }}
-            style={styles.tabItem}
+            style={[
+              styles.tabItem,
+              activeTab === "espacios" ? styles.tabItemActive : null,
+            ]}
             onPress={() => {
               ensureSelectedUniversity();
+              setChangingUni(false);
               setActiveTab("espacios");
               void checkUnreadAlerts();
             }}
@@ -1525,7 +1942,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <View
               style={[
                 styles.tabActivePill,
-                activeTab === "espacios" && !changingUni
+                activeTab === "espacios"
                   ? styles.tabActivePillVisible
                   : null,
               ]}
@@ -1535,7 +1952,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 name="building"
                 size={20}
                 color={
-                  activeTab === "espacios" && !changingUni
+                  activeTab === "espacios"
                     ? colors.coralDark
                     : colors.slate
                 }
@@ -1551,7 +1968,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Text
               style={[
                 styles.tabLabel,
-                activeTab === "espacios" && !changingUni
+                activeTab === "espacios"
                   ? styles.tabLabelActive
                   : null,
               ]}
@@ -1565,18 +1982,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             accessibilityRole="tab"
             accessibilityLabel="Cobros"
             accessibilityState={{
-              selected: activeTab === "cobros" && !changingUni,
+              selected: activeTab === "cobros",
             }}
-            style={styles.tabItem}
+            style={[
+              styles.tabItem,
+              activeTab === "cobros" ? styles.tabItemActive : null,
+            ]}
             onPress={() => {
               ensureSelectedUniversity();
+              setChangingUni(false);
               setActiveTab("cobros");
             }}
           >
             <View
               style={[
                 styles.tabActivePill,
-                activeTab === "cobros" && !changingUni
+                activeTab === "cobros"
                   ? styles.tabActivePillVisible
                   : null,
               ]}
@@ -1585,7 +2006,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               name="wallet"
               size={20}
               color={
-                activeTab === "cobros" && !changingUni
+                activeTab === "cobros"
                   ? colors.coralDark
                   : colors.slate
               }
@@ -1593,7 +2014,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Text
               style={[
                 styles.tabLabel,
-                activeTab === "cobros" && !changingUni
+                activeTab === "cobros"
                   ? styles.tabLabelActive
                   : null,
               ]}
@@ -1609,18 +2030,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             accessibilityRole="tab"
             accessibilityLabel="Favoritos"
             accessibilityState={{
-              selected: activeTab === "favoritos" && !changingUni,
+              selected: activeTab === "favoritos",
             }}
-            style={styles.tabItem}
+            style={[
+              styles.tabItem,
+              activeTab === "favoritos" ? styles.tabItemActive : null,
+            ]}
             onPress={() => {
               ensureSelectedUniversity();
+              setChangingUni(false);
               setActiveTab("favoritos");
             }}
           >
             <View
               style={[
                 styles.tabActivePill,
-                activeTab === "favoritos" && !changingUni
+                activeTab === "favoritos"
                   ? styles.tabActivePillVisible
                   : null,
               ]}
@@ -1629,7 +2054,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               name="heart"
               size={20}
               color={
-                activeTab === "favoritos" && !changingUni
+                activeTab === "favoritos"
                   ? colors.coralDark
                   : colors.slate
               }
@@ -1637,7 +2062,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Text
               style={[
                 styles.tabLabel,
-                activeTab === "favoritos" && !changingUni
+                activeTab === "favoritos"
                   ? styles.tabLabelActive
                   : null,
               ]}
@@ -1652,18 +2077,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               accessibilityRole="tab"
               accessibilityLabel="Mi renta"
               accessibilityState={{
-                selected: activeTab === "cobros" && !changingUni,
+                selected: activeTab === "cobros",
               }}
-              style={styles.tabItem}
+              style={[
+                styles.tabItem,
+                activeTab === "cobros" ? styles.tabItemActive : null,
+              ]}
               onPress={() => {
                 ensureSelectedUniversity();
+                setChangingUni(false);
                 setActiveTab("cobros");
               }}
             >
               <View
                 style={[
                   styles.tabActivePill,
-                  activeTab === "cobros" && !changingUni
+                  activeTab === "cobros"
                     ? styles.tabActivePillVisible
                     : null,
                 ]}
@@ -1672,7 +2101,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 name="wallet"
                 size={20}
                 color={
-                  activeTab === "cobros" && !changingUni
+                  activeTab === "cobros"
                     ? colors.coralDark
                     : colors.slate
                 }
@@ -1680,7 +2109,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Text
                 style={[
                   styles.tabLabel,
-                  activeTab === "cobros" && !changingUni
+                  activeTab === "cobros"
                     ? styles.tabLabelActive
                     : null,
                 ]}
@@ -1701,18 +2130,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             : "Mensajes"
         }
         accessibilityState={{
-          selected: activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity),
+          selected: activeTab === "mensajes",
         }}
-        style={styles.tabItem}
+        style={[
+          styles.tabItem,
+          activeTab === "mensajes" ? styles.tabItemActive : null,
+        ]}
         onPress={() => {
           ensureSelectedUniversity();
+          setChangingUni(false);
           setActiveTab("mensajes");
         }}
       >
         <View
           style={[
             styles.tabActivePill,
-            activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "mensajes"
               ? styles.tabActivePillVisible
               : null,
           ]}
@@ -1722,7 +2155,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             name="chat"
             size={20}
             color={
-              activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity)
+              activeTab === "mensajes"
                 ? colors.coralDark
                 : colors.slate
             }
@@ -1738,7 +2171,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <Text
           style={[
             styles.tabLabel,
-            activeTab === "mensajes" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "mensajes"
               ? styles.tabLabelActive
               : null,
           ]}
@@ -1751,18 +2184,22 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       <TouchableOpacity
         accessibilityRole="tab"
         accessibilityState={{
-          selected: activeTab === "perfil" && !changingUni && Boolean(selectedUniversity),
+          selected: activeTab === "perfil",
         }}
-        style={styles.tabItem}
+        style={[
+          styles.tabItem,
+          activeTab === "perfil" ? styles.tabItemActive : null,
+        ]}
         onPress={() => {
           ensureSelectedUniversity();
+          setChangingUni(false);
           setActiveTab("perfil");
         }}
       >
         <View
           style={[
             styles.tabActivePill,
-            activeTab === "perfil" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "perfil"
               ? styles.tabActivePillVisible
               : null,
           ]}
@@ -1771,7 +2208,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           name="user"
           size={20}
           color={
-            activeTab === "perfil" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "perfil"
               ? colors.coralDark
               : colors.slate
           }
@@ -1779,7 +2216,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         <Text
           style={[
             styles.tabLabel,
-            activeTab === "perfil" && !changingUni && Boolean(selectedUniversity)
+            activeTab === "perfil"
               ? styles.tabLabelActive
               : null,
           ]}
@@ -1797,10 +2234,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       selectedUniversity?.nombre ||
       filteredUnis[0]?.nombreYCampus ||
       "UTTT · Campus Tula-Tepeji";
-    const previewCoord = filteredUnis[0] ?? {
-      latitud: 20.056,
-      longitud: -99.342,
-    };
+    const previewCoord = filteredUnis[0] ?? DEFAULT_UTTT_COORD;
 
     return (
       <View style={styles.screen}>
@@ -1813,35 +2247,45 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             />
             {renderNotificationsBellBtn()}
           </View>
-        ) : null}
-        <PageHeader
-          showBrandBar={isGuest}
-          title="¿Dónde vas a estudiar?"
-          subtitle={
-            isGuest
-              ? "Selecciona tu universidad para ver espacios cercanos."
-              : "Busca tu universidad o toca el mapa para explorar el campus."
-          }
-          onBack={
-            changingUni && selectedUniversity
-              ? () => setChangingUni(false)
-              : isGuest
-                ? () => {
-                    resetGuestExplorationFilters();
-                    setPreviousUniversity(null);
-                    setShowNoCampusAiSearch(false);
-                    setSelectedUniversity(null);
-                    setChangingUni(false);
-                    navigation.navigate("Welcome");
-                  }
-                : undefined
-          }
-        />
+        ) : (
+          <PageHeader
+            showBrandBar
+            title="¿Dónde vas a estudiar?"
+            subtitle="Selecciona tu universidad para ver espacios cercanos."
+            onBack={() => {
+              resetGuestExplorationFilters();
+              setPreviousUniversity(null);
+              setSelectedUniversity(null);
+              setChangingUni(false);
+              navigation.navigate("Welcome");
+            }}
+          />
+        )}
         <ScrollView
           style={styles.flex}
           contentContainerStyle={styles.body}
           keyboardShouldPersistTaps="handled"
         >
+          {!isGuest ? (
+            <View style={styles.uniSelectHeading}>
+              {changingUni && selectedUniversity ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Volver"
+                  onPress={() => setChangingUni(false)}
+                  style={styles.uniInlineBackBtn}
+                >
+                  <Icon name="arrow" size={16} color={colors.ink} />
+                </Pressable>
+              ) : null}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.uniSelectTitle}>¿Dónde vas a estudiar?</Text>
+                <Text style={styles.uniSelectSub}>
+                  Selecciona tu campus por siglas, nombre o ciudad.
+                </Text>
+              </View>
+            </View>
+          ) : null}
           {previousUniversity ? (
             <Pressable
               accessibilityRole="button"
@@ -1864,25 +2308,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               height={240}
               centerCoord={previewCoord}
               onMapInteract={collapseUniversityDropdown}
-              universityMarkers={filteredUnis.map((u, idx) => ({
-                id: u.id,
-                siglas: u.siglas,
-                nombre: u.nombre,
-                latitud: u.latitud,
-                longitud: u.longitud,
-                selected: idx === 0,
-              }))}
-              onSelectUniversityMarker={(marker) => {
-                const found = universities.find((u) => u.id === marker.id);
-                if (found) {
-                  handleSelectUni(found);
-                }
-              }}
             />
             <Text style={styles.uniMapCaption}>
               {universitiesFromServer
-                ? "Catálogo conectado al servidor UniHome · Pellizca con 2 dedos o toca un marcador."
-                : "Vista referencial del campus seleccionado · Pellizca con 2 dedos o toca un marcador."}
+                ? "Catálogo conectado al servidor UniHome · Pellizca con 2 dedos o arrastra."
+                : "Vista referencial del campus seleccionado · Pellizca con 2 dedos o arrastra."}
             </Text>
           </View>
         </ScrollView>
@@ -1898,12 +2328,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     : profile?.etiquetaCuenta
     ? ACCOUNT_LABEL_TO_UI[profile.etiquetaCuenta]
     : "Usuario UniHome";
-  const activeUniversity = selectedUniversity ?? {
-    id: universities[0]?.id ?? "uttt",
-    siglas: universities[0]?.siglas ?? "UTTT",
-    nombre: universities[0]?.nombre ?? "Universidad Tecnológica de Tula-Tepeji",
-    ciudad: universities[0]?.ciudad ?? "Tula de Allende, Hgo.",
-  };
 
   const handleOpenListing = (unitId: string) => {
     if (isGuest) {
@@ -1938,7 +2362,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
   return (
     <View style={styles.screen}>
-      {!isGuest ? (
+      {!isGuest && activeTab === "explorar" ? (
         <View style={styles.globalTopBar}>
           <Image
             source={logoWide}
@@ -2031,10 +2455,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             const aiActive =
               aiInputFocused || aiQuery.trim().length > 0 || aiResults !== null;
             return (
-              <View
+              <Animated.View
                 style={[
                   styles.aiSearchCard,
                   aiActive ? styles.aiSearchCardActive : null,
+                  { opacity: aiPulseAnim },
                 ]}
               >
                 <View style={styles.aiSearchHeader}>
@@ -2100,7 +2525,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     accessibilityLabel="Buscar con IA"
                     disabled={aiLoading}
                     onPress={() => void handleAiSearch()}
-                    style={[styles.aiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
+                    style={({ pressed }) => [
+                      styles.aiSearchBtn,
+                      aiLoading ? { opacity: 0.65 } : null,
+                      pressed && !aiLoading ? styles.pressScaleDown : null,
+                    ]}
                   >
                     {aiLoading ? (
                       <ActivityIndicator size="small" color={colors.white} />
@@ -2112,7 +2541,24 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 {aiError ? (
                   <Text style={styles.aiSearchError}>{aiError}</Text>
                 ) : null}
-                {aiResults !== null && aiResults.length === 0 ? (
+                {aiIsPartialFallback && aiResults && aiResults.length > 0 ? (
+                  <View style={styles.aiSummaryWrap}>
+                    <Note tone="mint" title="Opciones más parecidas">
+                      {aiSummary ||
+                        `Mostrando ${aiResults.length} opciones más parecidas a tu búsqueda.`}
+                    </Note>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        full={false}
+                        onPress={clearAiSearch}
+                      >
+                        Ver opciones disponibles
+                      </Button>
+                    </View>
+                  </View>
+                ) : aiResults !== null && aiResults.length === 0 ? (
                   <View style={styles.aiSummaryWrap}>
                     <Note tone="mint" title="Sin coincidencias exactas">
                       {`0 coincidencias exactas. Hay ${filteredListings.length} ${filteredListings.length === 1 ? "alojamiento disponible" : "alojamientos disponibles"} cerca de ${activeUniversity.siglas}.`}
@@ -2124,6 +2570,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                           size="sm"
                           full={false}
                           onPress={() => {
+                            setAiIsPartialFallback(true);
                             setAiResults(aiPartialMatches);
                             setSelectedPinId(aiPartialMatches[0].id);
                             setAiSummary(
@@ -2151,7 +2598,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     </Note>
                   </View>
                 ) : null}
-              </View>
+              </Animated.View>
             );
           })()}
 
@@ -2161,9 +2608,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setViewMode("mapa")}
-                style={[
+                style={({ pressed }) => [
                   styles.segmentBtn,
                   viewMode === "mapa" ? styles.segmentBtnActive : null,
+                  pressed ? styles.pressScaleDown : null,
                 ]}
               >
                 <Icon
@@ -2184,9 +2632,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setViewMode("lista")}
-                style={[
+                style={({ pressed }) => [
                   styles.segmentBtn,
                   viewMode === "lista" ? styles.segmentBtnActive : null,
+                  pressed ? styles.pressScaleDown : null,
                 ]}
               >
                 <Icon
@@ -2208,11 +2657,12 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Pressable
               accessibilityRole="button"
               onPress={() => setFiltersOpen((prev) => !prev)}
-              style={[
+              style={({ pressed }) => [
                 styles.filterToggleBtn,
                 activeFilterCount > 0 || filtersOpen
                   ? styles.filterToggleBtnActive
                   : null,
+                pressed ? styles.pressScaleDown : null,
               ]}
             >
               <Icon
@@ -2239,7 +2689,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
 
           {/* Panel de filtros */}
           {filtersOpen ? (
-            <View style={styles.filterPanel}>
+            <AnimatedReveal>
+              <View style={styles.filterPanel}>
               <Field label="Precio máximo mensual">
                 <Choice
                   options={["Sin límite", "$3,500", "$4,200", "$5,000"]}
@@ -2313,7 +2764,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Button variant="secondary" size="sm" onPress={clearFilters}>
                 Limpiar filtros
               </Button>
-            </View>
+              </View>
+            </AnimatedReveal>
           ) : null}
 
           <View style={styles.sourceHintRow}>
@@ -2353,12 +2805,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           ) : null}
 
           {isLoadingExploration ? (
-            <View style={styles.uniDropdownLoading}>
-              <ActivityIndicator size="small" color={colors.coral} />
-              <Text style={styles.uniDropdownLoadingText}>
-                Actualizando alojamientos y mapa...
-              </Text>
-            </View>
+            <SkeletonList count={3} label="Actualizando alojamientos y mapa..." />
           ) : null}
 
           {!explorationError &&
@@ -2391,105 +2838,121 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               </Button>
             </View>
           ) : viewMode === "mapa" ? (
-            <View>
+            <Animated.View style={{ opacity: viewModeAnim }}>
               <View>
                 <CampusMap
                   university={activeUniversity.nombre}
                   height={316}
                   onMapInteract={collapseUniversityDropdown}
-                  centerCoord={
-                    universities.find((u) => u.id === activeUniversity.id) ?? {
-                      latitud: 20.056,
-                      longitud: -99.342,
-                    }
-                  }
-                  universityMarkers={universities
-                    .filter((u) => u.activa)
-                    .map((u) => ({
-                      id: u.id,
-                      siglas: u.siglas,
-                      nombre: u.nombre,
-                      latitud: u.latitud,
-                      longitud: u.longitud,
-                      selected: u.id === activeUniversity.id,
-                    }))}
-                  onSelectUniversityMarker={(marker) => {
-                    const found = universities.find((u) => u.id === marker.id);
-                    if (found) {
-                      handleSelectUni(found);
-                    }
-                  }}
+                  centerCoord={activeUniCoord}
                 >
-                  {(aiResults !== null
-                    ? aiResults.map((item) => ({
-                        id: item.id,
-                        price: item.price,
-                        pin: item.pin,
-                      }))
-                    : mapPins.length > 0
-                      ? mapPins.map((pin, idx) => ({
-                          id: pin.id,
-                          price: pin.precioMensualMxn,
-                          pin: latLngToMapPercent(pin.latitud, pin.longitud, idx),
-                        }))
-                      : filteredListings.map((item) => ({
-                          id: item.id,
-                          price: item.price,
-                          pin: item.pin,
-                        }))
+                  {computePinCollisionOffsets(
+                    resolvedAiResults !== null
+                      ? resolvedAiResults
+                          .filter(
+                            (item) =>
+                              item.latitud !== undefined && item.longitud !== undefined
+                          )
+                          .map((item) => ({
+                            id: item.id,
+                            price: item.price,
+                            latitud: item.latitud!,
+                            longitud: item.longitud!,
+                            distanceKm: calculateDistanceKm(
+                              item.latitud!,
+                              item.longitud!,
+                              activeUniCoord.latitud,
+                              activeUniCoord.longitud
+                            ),
+                          }))
+                      : mapPins.length > 0
+                        ? mapPins
+                            .filter(
+                              (pin) =>
+                                activeFilterCount === 0 ||
+                                filteredListings.some((item) => item.id === pin.id)
+                            )
+                            .map((pin) => ({
+                              id: pin.id,
+                              price: pin.precioMensualMxn,
+                              latitud: pin.latitud,
+                              longitud: pin.longitud,
+                              distanceKm: calculateDistanceKm(
+                                pin.latitud,
+                                pin.longitud,
+                                activeUniCoord.latitud,
+                                activeUniCoord.longitud
+                              ),
+                            }))
+                        : filteredListings
+                            .filter(
+                              (item) =>
+                                item.latitud !== undefined && item.longitud !== undefined
+                            )
+                            .map((item) => ({
+                              id: item.id,
+                              price: item.price,
+                              latitud: item.latitud!,
+                              longitud: item.longitud!,
+                              distanceKm: calculateDistanceKm(
+                                item.latitud!,
+                                item.longitud!,
+                                activeUniCoord.latitud,
+                                activeUniCoord.longitud
+                              ),
+                            })),
+                    activeUniCoord
                   ).map((item, idx) => {
                     const isSelected = selectedPinListing?.id === item.id;
+                    const distLabel = formatCompactPinDistance(item.distanceKm);
+                    const pinLabel = distLabel
+                      ? `$${item.price.toLocaleString("en-US")} · ${distLabel}`
+                      : `$${item.price.toLocaleString("en-US")}`;
                     return (
-                      <Pressable
+                      <CampusMapGeoPin
                         key={item.id}
-                        accessibilityRole="button"
-                        onPress={() => void handleSelectPin(item.id, idx)}
-                        style={[
-                          styles.pricePin,
-                          {
-                            left: `${item.pin[0]}%`,
-                            top: `${item.pin[1]}%`,
-                          },
-                          isSelected ? styles.pricePinActive : null,
-                        ]}
+                        latitud={item.latitud}
+                        longitud={item.longitud}
+                        style={isSelected ? { zIndex: 20 } : undefined}
                       >
-                        <Text
-                          style={[
-                            styles.pricePinText,
-                            isSelected ? styles.pricePinTextActive : null,
-                          ]}
-                        >
-                          ${item.price.toLocaleString("en-US")}
-                        </Text>
-                      </Pressable>
+                        <AnimatedMapPin
+                          isSelected={isSelected}
+                          offsetX={item.offsetX}
+                          offsetY={item.offsetY}
+                          pinLabel={pinLabel}
+                          onPress={() => void handleSelectPin(item.id, idx)}
+                        />
+                      </CampusMapGeoPin>
                     );
                   })}
 
                   {!isGuest && myMapPin ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() =>
-                        navigation.navigate("UnitPreview", { unitId: myMapPin.id })
-                      }
-                      style={[
-                        styles.myPrivatePin,
-                        {
-                          left: `${
-                            latLngToMapPercent(myMapPin.latitud, myMapPin.longitud, 5)[0]
-                          }%`,
-                          top: `${
-                            latLngToMapPercent(myMapPin.latitud, myMapPin.longitud, 5)[1]
-                          }%`,
-                        },
-                      ]}
+                    <CampusMapGeoPin
+                      latitud={myMapPin.latitud}
+                      longitud={myMapPin.longitud}
                     >
-                      <Text style={styles.myPrivatePinBadge} numberOfLines={1}>
-                        {myMapPin.etiqueta}
-                      </Text>
-                      <Text style={styles.myPrivatePinPrice}>
-                        ${myMapPin.precioMensualMxn.toLocaleString("en-US")}
-                      </Text>
-                    </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() =>
+                          navigation.navigate("UnitPreview", { unitId: myMapPin.id })
+                        }
+                        style={styles.myPrivatePin}
+                      >
+                        <Text style={styles.myPrivatePinBadge} numberOfLines={1}>
+                          {myMapPin.etiqueta}
+                        </Text>
+                        <Text style={styles.myPrivatePinPrice} numberOfLines={1}>
+                          {`$${myMapPin.precioMensualMxn.toLocaleString("en-US")} · ${formatCompactPinDistance(
+                            calculateDistanceKm(
+                              myMapPin.latitud,
+                              myMapPin.longitud,
+                              activeUniCoord.latitud,
+                              activeUniCoord.longitud
+                            )
+                          )}`}
+                        </Text>
+                      </Pressable>
+                    </CampusMapGeoPin>
                   ) : null}
 
                   {showMyLocation ? (
@@ -2505,9 +2968,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => setShowMyLocation((prev) => !prev)}
-                  style={[
+                  style={({ pressed }) => [
                     styles.locChip,
                     showMyLocation ? styles.locChipActive : null,
+                    pressed ? styles.pressScaleDown : null,
                   ]}
                 >
                   <Icon
@@ -2545,63 +3009,30 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               ) : null}
 
               {selectedPinListing ? (
-                <Pressable
-                  accessibilityRole="button"
+                <AnimatedMapPreviewCard
+                  listing={selectedPinListing}
+                  universitySiglas={activeUniversity.siglas}
+                  isFavorite={favoriteIds.includes(selectedPinListing.id)}
                   onPress={() => handleOpenListing(selectedPinListing.id)}
-                  style={styles.mapPreviewCard}
-                >
-                  <Image
-                    source={getListingImageSource(selectedPinListing.photo)}
-                    style={styles.mapPreviewImg}
-                    resizeMode="cover"
-                  />
-                  <View style={styles.mapPreviewBody}>
-                    <View style={styles.mapPreviewTop}>
-                      <Text style={styles.mapPreviewPrice}>
-                        {money(selectedPinListing.price)}/mes
-                      </Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Guardar en favoritos"
-                        style={styles.mapFavHitbox}
-                        onPress={() => void handleToggleFavoriteAction(selectedPinListing.id)}
-                      >
-                        <Icon
-                          name="heart"
-                          size={18}
-                          color={
-                            favoriteIds.includes(selectedPinListing.id)
-                              ? colors.coralDark
-                              : colors.slate500
-                          }
-                          filled={favoriteIds.includes(selectedPinListing.id)}
-                        />
-                      </Pressable>
-                    </View>
-                    <Text style={styles.mapPreviewTitle} numberOfLines={1}>
-                      {selectedPinListing.name}
-                    </Text>
-                    <Text style={styles.mapPreviewMeta} numberOfLines={1}>
-                      {kmText(selectedPinListing.km)} · {selectedPinListing.distance} ·{" "}
-                      {selectedPinListing.gender}
-                    </Text>
-                    <Text style={styles.mapPreviewCta}>Ver detalle completo →</Text>
-                  </View>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : (
-            <View>
-              {(aiResults ?? filteredListings).map((item) => (
-                <ListingCard
-                  key={item.id}
-                  item={item}
-                  isFavorite={favoriteIds.includes(item.id)}
-                  onToggleFavorite={() => handleToggleFavoriteAction(item.id)}
-                  onPress={() => handleOpenListing(item.id)}
+                  onToggleFavorite={() =>
+                    void handleToggleFavoriteAction(selectedPinListing.id)
+                  }
                 />
+              ) : null}
+            </Animated.View>
+          ) : (
+            <Animated.View style={{ opacity: viewModeAnim }}>
+              {(resolvedAiResults ?? filteredListings).map((item, idx) => (
+                <StaggeredListingCard key={item.id} index={idx}>
+                  <ListingCard
+                    item={item}
+                    isFavorite={favoriteIds.includes(item.id)}
+                    onToggleFavorite={() => handleToggleFavoriteAction(item.id)}
+                    onPress={() => handleOpenListing(item.id)}
+                  />
+                </StaggeredListingCard>
               ))}
-            </View>
+            </Animated.View>
           )}
         </ScrollView>
       ) : null}
@@ -2612,12 +3043,17 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           navigation={navigation}
           embedded
           onExplore={() => setActiveTab("explorar")}
+          headerRight={renderNotificationsBellBtn()}
         />
       ) : null}
 
       {/* Pestaña Espacios (Arrendador, mantiene tabBar visible) */}
       {activeTab === "espacios" && isApprovedLandlord ? (
-        <MyPropertiesContent navigation={navigation} embedded />
+        <MyPropertiesContent
+          navigation={navigation}
+          embedded
+          headerRight={renderNotificationsBellBtn()}
+        />
       ) : null}
 
       {/* Pestaña Cobros (Arrendador) / Mi renta (Estudiante vinculado), mantiene tabBar visible */}
@@ -2628,6 +3064,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           isLinkedTenant={isLinkedTenant}
           embedded
           onOpenSpaces={() => setActiveTab("espacios")}
+          headerRight={renderNotificationsBellBtn()}
         />
       ) : null}
 
@@ -2658,6 +3095,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                   : "Conversaciones directas con arrendadores y seguimiento de visitas."}
               </Text>
             </View>
+            {renderNotificationsBellBtn()}
           </View>
 
           {/* Segmented Control Chats | Visitas */}
@@ -2756,12 +3194,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               ) : null}
 
               {loadingConversations ? (
-                <View style={styles.uniDropdownLoading}>
-                  <ActivityIndicator size="large" color={colors.coral} />
-                  <Text style={styles.uniDropdownLoadingText}>
-                    Cargando conversaciones...
-                  </Text>
-                </View>
+                <SkeletonList count={3} label="Cargando conversaciones..." />
               ) : conversations.length === 0 ? (
                 <View style={[styles.emptyCard, { marginBottom: 18 }]}>
                   <Icon name="chat" size={28} color={colors.coralDark} />
@@ -3290,6 +3723,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 Administra tu cuenta, favoritos, publicaciones y preferencias.
               </Text>
             </View>
+            {renderNotificationsBellBtn()}
           </View>
 
           <View style={styles.profileCard}>
@@ -3394,7 +3828,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
           ) : null}
 
           <View style={[styles.menuCard, { marginBottom: 14 }]}>
-            {!isAdmin ? (
+            {!isAdmin && !isApprovedLandlord ? (
               <Row
                 icon="school"
                 title="Mi universidad"
@@ -4649,14 +5083,20 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.line,
     backgroundColor: "#ffffff",
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    gap: 4,
   },
   tabItem: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+    paddingVertical: 5,
+    borderRadius: 12,
     gap: 3,
+  },
+  tabItemActive: {
+    backgroundColor: colors.coralSoft,
   },
   tabLabel: {
     fontSize: 11.5,
@@ -4666,6 +5106,13 @@ const styles = StyleSheet.create({
   tabLabelActive: {
     color: colors.coralDark,
     fontWeight: "800",
+  },
+  compactTopTitle: {
+    flex: 1,
+    fontSize: 19,
+    fontWeight: "800",
+    color: colors.ink,
+    marginRight: 12,
   },
   legalCard: {
     marginTop: 14,
@@ -4874,32 +5321,63 @@ const styles = StyleSheet.create({
     color: colors.coralDark,
   },
   pricePin: {
-    position: "absolute",
-    marginLeft: -28,
+    marginLeft: -44,
     marginTop: -14,
     borderRadius: 999,
     borderWidth: 1.5,
     borderColor: colors.coralDark,
     backgroundColor: colors.white,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
     shadowColor: "#0f172a",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.16,
     shadowRadius: 4,
     elevation: 3,
+    zIndex: 5,
   },
   pricePinActive: {
     backgroundColor: colors.coralDark,
     borderColor: colors.white,
+    elevation: 6,
+    zIndex: 20,
   },
   pricePinText: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: "800",
     color: colors.ink,
   },
   pricePinTextActive: {
     color: colors.white,
+  },
+  uniSelectHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 12,
+  },
+  uniInlineBackBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.slate200,
+    backgroundColor: colors.white,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  uniSelectTitle: {
+    fontSize: 19,
+    fontWeight: "800",
+    color: colors.ink,
+  },
+  uniSelectSub: {
+    fontSize: 12.5,
+    color: colors.slate500,
+    marginTop: 2,
+  },
+  pressScaleDown: {
+    transform: [{ scale: 0.97 }],
   },
   myLocDotWrap: {
     position: "absolute",
@@ -5161,7 +5639,6 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
   myPrivatePin: {
-    position: "absolute",
     marginLeft: -42,
     marginTop: -22,
     borderRadius: 12,
@@ -5196,11 +5673,11 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   tabActivePill: {
-    width: 28,
-    height: 3,
+    width: 32,
+    height: 3.5,
     borderRadius: 999,
     backgroundColor: "transparent",
-    marginBottom: 4,
+    marginBottom: 3,
   },
   tabActivePillVisible: {
     backgroundColor: colors.coralDark,

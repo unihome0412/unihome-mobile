@@ -1,5 +1,5 @@
-import React from "react";
-import { Image, Pressable, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { Animated, Image, Pressable, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { Icon } from "./ui";
 import {
   getListingImageSource,
@@ -21,6 +21,29 @@ export const ListingCard: React.FC<{
   onToggleFavorite: () => void;
 }> = ({ item, isFavorite, onPress, onToggleFavorite }) => {
   const avgRating = ratingOf(item.reviews);
+  const [heartScale] = useState(() => new Animated.Value(1));
+  const prevFavRef = useRef(isFavorite);
+
+  useEffect(() => {
+    const becameFavorite = !prevFavRef.current && isFavorite;
+    prevFavRef.current = isFavorite;
+    if (!becameFavorite) return;
+    const anim = Animated.sequence([
+      Animated.timing(heartScale, {
+        toValue: 1.24,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+      Animated.spring(heartScale, {
+        toValue: 1,
+        friction: 5,
+        tension: 180,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [heartScale, isFavorite]);
 
   return (
     <View style={styles.card}>
@@ -51,12 +74,14 @@ export const ListingCard: React.FC<{
           onPress={onToggleFavorite}
           style={styles.favBtn}
         >
-          <Icon
-            name="heart"
-            size={20}
-            color={isFavorite ? colors.coralDark : colors.slate700}
-            filled={isFavorite}
-          />
+          <Animated.View style={{ transform: [{ scale: heartScale }] }}>
+            <Icon
+              name="heart"
+              size={20}
+              color={isFavorite ? colors.coralDark : colors.slate700}
+              filled={isFavorite}
+            />
+          </Animated.View>
         </TouchableOpacity>
       </View>
 

@@ -40,6 +40,7 @@ import {
   mapFichaResponseToListing,
   money,
   ratingOf,
+  resolveUniversityCoords,
 } from "../data/listingsCatalog";
 import { ApiError, authApi } from "../services/authApi";
 import { isAdminToken, sessionStorage } from "../services/sessionStorage";
@@ -125,8 +126,14 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
       try {
         const ficha = await authApi.obtenerFichaUnidad(unitId);
         if (active) {
+          const campusRef = resolveUniversityCoords(
+            universityName || selectedUniversity?.nombre || "UTTT",
+            selectedUniversity?.id
+          );
           setUnavailable404(false);
-          setServerListing(mapFichaResponseToListing(ficha, fallbackListing));
+          setServerListing(
+            mapFichaResponseToListing(ficha, fallbackListing, campusRef)
+          );
         }
       } catch (err) {
         if (active && err instanceof ApiError && err.status === 404) {
@@ -138,7 +145,13 @@ export const ListingDetailScreen: React.FC<ListingDetailProps> = ({ navigation, 
     return () => {
       active = false;
     };
-  }, [unitId, fallbackListing]);
+  }, [
+    fallbackListing,
+    selectedUniversity?.id,
+    selectedUniversity?.nombre,
+    unitId,
+    universityName,
+  ]);
 
   if (unavailable404) {
     const isSavedFav = favoriteIds.includes(unitId);
@@ -647,12 +660,14 @@ export interface FavoritesContentProps {
   };
   embedded?: boolean;
   onExplore?: () => void;
+  headerRight?: React.ReactNode;
 }
 
 export const FavoritesContent: React.FC<FavoritesContentProps> = ({
   navigation,
   embedded = false,
   onExplore,
+  headerRight,
 }) => {
   const { listings, favoriteIds, toggleFavorite, refreshFavorites } = useAppData();
   const [notice, setNotice] = useState<string | null>(null);
@@ -691,6 +706,7 @@ export const FavoritesContent: React.FC<FavoritesContentProps> = ({
                 Espacios que te imaginas como hogar.
               </Text>
             </View>
+            {headerRight ?? null}
           </View>
         ) : null}
 

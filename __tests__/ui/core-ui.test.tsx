@@ -159,5 +159,8 @@ describe("Pruebas Unitarias de Componentes UI Centrales (ui.tsx, ListingCard.tsx
     });
 
     expect(tree?.toJSON()).toBeDefined();
+    act(() => {
+      tree?.unmount();
+    });
   });
 });

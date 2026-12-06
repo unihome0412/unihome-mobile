@@ -22,6 +22,7 @@ import {
   inputStyle,
   Note,
   PageHeader,
+  SkeletonList,
   Tag,
 } from "../components/ui";
 import { useOptionalAppData } from "../context/AppDataContext";
@@ -239,6 +240,7 @@ export interface RentSummaryContentProps {
   isLinkedTenant: boolean;
   embedded?: boolean;
   onOpenSpaces?: () => void;
+  headerRight?: React.ReactNode;
 }
 
 /**
@@ -254,6 +256,7 @@ export const RentSummaryContent: React.FC<RentSummaryContentProps> = ({
   isLinkedTenant,
   embedded = false,
   onOpenSpaces,
+  headerRight,
 }) => {
   const appData = useOptionalAppData();
   const [periodo, setPeriodo] = useState(getCurrentPeriodo);
@@ -473,6 +476,7 @@ export const RentSummaryContent: React.FC<RentSummaryContentProps> = ({
               </Text>
               <Text style={styles.embeddedSub}>{headerSubtitle}</Text>
             </View>
+            {headerRight ?? null}
           </View>
         ) : null}
         <PeriodSelector
@@ -506,10 +510,7 @@ export const RentSummaryContent: React.FC<RentSummaryContentProps> = ({
         ) : null}
 
         {loading ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="large" color={colors.coral} />
-            <Text style={styles.loadingText}>Consultando resumen de {periodo}...</Text>
-          </View>
+          <SkeletonList count={3} label={`Consultando resumen de ${periodo}...`} />
         ) : isEmpty ? (
           <View style={styles.emptyCard}>
             <Icon name="wallet" size={28} color={colors.coralDark} />

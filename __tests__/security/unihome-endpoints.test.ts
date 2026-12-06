@@ -991,38 +991,74 @@ describe("URL local configurable y reglas de validación de formularios", () => 
     });
   });
 
-  test("latLngToMapPercent proyecta coordenadas reales del mapa y aplica posición visible fuera de rango", () => {
-    const center = latLngToMapPercent(20.056, -99.342, 0);
+  test("latLngToMapPercent proyecta coordenadas Web Mercator exactas sin posiciones inventadas", () => {
+    const utttCenter = { latitud: 20.00921, longitud: -99.34279 };
+    const center = latLngToMapPercent(
+      utttCenter.latitud,
+      utttCenter.longitud,
+      utttCenter
+    );
     expect(center).toEqual([50, 50]);
 
-    const farCoord = latLngToMapPercent(19.4326, -99.1332, 2);
-    expect(farCoord[0]).toBeGreaterThanOrEqual(12);
-    expect(farCoord[0]).toBeLessThanOrEqual(86);
-    expect(farCoord[1]).toBeGreaterThanOrEqual(14);
-    expect(farCoord[1]).toBeLessThanOrEqual(84);
+    const northPoint = latLngToMapPercent(
+      utttCenter.latitud + 0.005,
+      utttCenter.longitud,
+      utttCenter
+    );
+    const southPoint = latLngToMapPercent(
+      utttCenter.latitud - 0.005,
+      utttCenter.longitud,
+      utttCenter
+    );
+    expect(northPoint[1]).toBeLessThan(50);
+    expect(southPoint[1]).toBeGreaterThan(50);
   });
 
-  test("resolveUniversityCoords asigna coordenadas geográficas a universidades del backend para marcadores del mapa", () => {
+  test("resolveUniversityCoords asigna coordenadas geográficas verificadas a universidades del backend", () => {
     const uttt = resolveUniversityCoords("UTTT · Campus Tula-Tepeji");
-    expect(uttt).toEqual({ latitud: 20.056, longitud: -99.342 });
+    expect(uttt).toEqual({ latitud: 20.00921, longitud: -99.34279 });
 
     const mapped = mapUniversidadResumenToItem({
       id: "22222222-2222-2222-2222-222222222222",
       nombreYCampus: "UAEH · Ciudad del Conocimiento",
     });
-    expect(mapped.latitud).toBe(20.0953);
-    expect(mapped.longitud).toBe(-98.7115);
+    expect(mapped.latitud).toBe(20.09521);
+    expect(mapped.longitud).toBe(-98.71388);
 
     const custom = resolveUniversityCoords(
       "UPMH · Campus Tolcayuca",
       "99999999-9999-9999-9999-999999999999"
     );
-    expect(Number.isFinite(custom.latitud)).toBe(true);
-    expect(Number.isFinite(custom.longitud)).toBe(true);
+    expect(custom).toEqual({ latitud: 19.94574, longitud: -98.88987 });
+
+    const itp = mapUniversidadResumenToItem({
+      id: "f3fe6f31-8e11-432c-ad1a-7959ed4027a1",
+      nombreYCampus: "Instituto Tecnológico de Pachuca (ITP)",
+    });
+    expect(itp.siglas).toBe("ITP");
+    expect(itp.latitud).toBe(20.08406);
+    expect(itp.longitud).toBe(-98.77505);
+
+    const itsoeh = mapUniversidadResumenToItem({
+      id: "a6cc9bea-f785-4475-981f-10248330921c",
+      nombreYCampus:
+        "Instituto Tecnológico Superior del Occidente del Estado de Hidalgo (ITSOEH)",
+    });
+    expect(itsoeh.siglas).toBe("ITSOEH");
+    expect(itsoeh.latitud).toBe(20.20551);
+    expect(itsoeh.longitud).toBe(-99.22178);
+
+    const upp = mapUniversidadResumenToItem({
+      id: "eef863b4-1119-4b51-9603-d03383c39fdc",
+      nombreYCampus: "Universidad Politécnica de Pachuca (UPP)",
+    });
+    expect(upp.siglas).toBe("UPP");
+    expect(upp.latitud).toBe(19.97981);
+    expect(upp.longitud).toBe(-98.68467);
   });
 
-  test("latLngToTileXY calcula índices Web Mercator para mosaicos cartográficos reales de OpenStreetMap", () => {
-    const tile = latLngToTileXY(20.056, -99.342, 15);
+  test("latLngToTileXY calcula índices Web Mercator para mosaicos cartográficos reales", () => {
+    const tile = latLngToTileXY(20.00921, -99.34279, 15);
     expect(tile.x).toBeGreaterThan(0);
     expect(tile.y).toBeGreaterThan(0);
   });

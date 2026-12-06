@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -19,6 +19,8 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
   Button,
   CampusMap,
+  CampusMapGeoPin,
+  type CampusMapTapEvent,
   Choice,
   Field,
   Icon,
@@ -29,13 +31,14 @@ import {
 } from "../components/ui";
 import { useAppData } from "../context/AppDataContext";
 import {
+  calculateDistanceKm,
   CANONICAL_FURNITURE_OPTIONS,
   DEFAULT_PHOTOS,
   getListingImageSource,
-  kmFromPin,
   kmText,
   type ListingPhoto,
   money,
+  resolveUniversityCoords,
   SAMPLE_ADDRESSES,
   toBanoEnum,
   toMobiliarioEnum,
@@ -46,6 +49,7 @@ import {
   toTipoUnidadEnum,
   travelText,
   UI_SERVICE_TO_ENUM,
+  unprojectMapToLatLng,
 } from "../data/listingsCatalog";
 import {
   ApiError,
@@ -171,8 +175,69 @@ export async function resolveUploadableFiles(
 }
 
 const MAX_VERIFICATION_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_UNIT_PHOTO_BYTES = 5 * 1024 * 1024;
+const MAX_UNIT_PHOTOS = 10;
 const ML_REVIEW_TIMEOUT_SECONDS = 180;
 const ML_POLL_INTERVAL_MS = 5000;
+
+async function pickUnitPhotosFromDevice(
+  source: "camera" | "gallery",
+  remainingSlots: number
+): Promise<string[]> {
+  if (remainingSlots <= 0) {
+    throw new Error(`Ya alcanzaste el máximo de ${MAX_UNIT_PHOTOS} fotografías.`);
+  }
+
+  if (source === "camera") {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error(
+        "Necesitamos permiso de cámara para tomar fotografías de tu espacio."
+      );
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ["images"],
+      quality: 0.8,
+    });
+    if (result.canceled || !result.assets?.length) {
+      return [];
+    }
+    const asset = result.assets[0];
+    if (asset.fileSize && asset.fileSize > MAX_UNIT_PHOTO_BYTES) {
+      throw new Error(
+        "La fotografía supera el límite de 5 MB. Intenta con una imagen más ligera."
+      );
+    }
+    return [asset.uri];
+  }
+
+  const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!perm.granted) {
+    throw new Error(
+      "Necesitamos permiso para acceder a tu galería y elegir fotos del espacio."
+    );
+  }
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["images"],
+    allowsMultipleSelection: true,
+    selectionLimit: remainingSlots,
+    quality: 0.8,
+  });
+  if (result.canceled || !result.assets?.length) {
+    return [];
+  }
+
+  const validUris: string[] = [];
+  for (const asset of result.assets.slice(0, remainingSlots)) {
+    if (asset.fileSize && asset.fileSize > MAX_UNIT_PHOTO_BYTES) {
+      throw new Error(
+        "Una de las fotografías seleccionadas supera el límite de 5 MB."
+      );
+    }
+    validUris.push(asset.uri);
+  }
+  return validUris;
+}
 
 export type VerificationPickerSource = "camera" | "gallery" | "document";
 
@@ -539,16 +604,95 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
     (u) => u.activa && UUID_REGEX.test(u.id)
   );
 
+  const selectedUniCoord = useMemo(() => {
+    const found = universities.find((u) => u.id === draftProperty.universityId);
+    if (found) {
+      return { latitud: found.latitud, longitud: found.longitud };
+    }
+    return resolveUniversityCoords(
+      draftProperty.universityName,
+      draftProperty.universityId
+    );
+  }, [draftProperty.universityId, draftProperty.universityName, universities]);
+
+  const effectivePinCoord = useMemo(() => {
+    if (
+      draftProperty.latitud !== undefined &&
+      draftProperty.longitud !== undefined &&
+      Number.isFinite(draftProperty.latitud) &&
+      Number.isFinite(draftProperty.longitud)
+    ) {
+      return {
+        latitud: draftProperty.latitud,
+        longitud: draftProperty.longitud,
+      };
+    }
+    return unprojectMapToLatLng(
+      {
+        leftPercent: draftProperty.pin[0],
+        topPercent: draftProperty.pin[1],
+      },
+      selectedUniCoord,
+      {
+        viewportWidth: mapSize.width,
+        viewportHeight: mapSize.height,
+      }
+    );
+  }, [
+    draftProperty.latitud,
+    draftProperty.longitud,
+    draftProperty.pin,
+    mapSize.height,
+    mapSize.width,
+    selectedUniCoord,
+  ]);
+
+  const effectiveDistanceKm = useMemo(
+    () =>
+      calculateDistanceKm(
+        effectivePinCoord.latitud,
+        effectivePinCoord.longitud,
+        selectedUniCoord.latitud,
+        selectedUniCoord.longitud
+      ),
+    [effectivePinCoord, selectedUniCoord]
+  );
+
   useEffect(() => {
     if (!UUID_REGEX.test(draftProperty.universityId) && realUniversities.length > 0) {
       const firstReal = realUniversities[0];
-      setDraftProperty((prev) => ({
-        ...prev,
-        universityId: firstReal.id,
-        universityName: firstReal.nombreYCampus,
-      }));
+      const nextUniCoord = {
+        latitud: firstReal.latitud,
+        longitud: firstReal.longitud,
+      };
+      setDraftProperty((prev) => {
+        const nextPinCoord = unprojectMapToLatLng(
+          { leftPercent: prev.pin[0], topPercent: prev.pin[1] },
+          nextUniCoord,
+          { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+        );
+        return {
+          ...prev,
+          universityId: firstReal.id,
+          universityName: firstReal.nombreYCampus,
+          latitud: nextPinCoord.latitud,
+          longitud: nextPinCoord.longitud,
+          km: calculateDistanceKm(
+            nextPinCoord.latitud,
+            nextPinCoord.longitud,
+            nextUniCoord.latitud,
+            nextUniCoord.longitud
+          ),
+        };
+      });
     }
-  }, [draftProperty.universityId, realUniversities, setDraftProperty]);
+  }, [
+    draftProperty.universityId,
+    mapSize.height,
+    mapSize.width,
+    realUniversities,
+    setDraftProperty,
+  ]);
 
   const handleMapLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -557,25 +701,62 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
     }
   };
 
-  const handleSelectPinFromTap = (x: number, y: number) => {
-    const left = Math.max(8, Math.min(92, Math.round((x / mapSize.width) * 100)));
-    const top = Math.max(12, Math.min(88, Math.round((y / mapSize.height) * 100)));
-    const pin: [number, number] = [left, top];
+  const handleTapMapCoordinate = (event: CampusMapTapEvent) => {
+    const clampedLeft = Math.max(4, Math.min(96, Number(event.leftPercent.toFixed(2))));
+    const clampedTop = Math.max(6, Math.min(94, Number(event.topPercent.toFixed(2))));
     setDraftProperty((prev) => ({
       ...prev,
-      pin,
-      km: kmFromPin(pin),
+      pin: [clampedLeft, clampedTop],
+      latitud: event.latitud,
+      longitud: event.longitud,
+      km: event.kmFromCampus,
+    }));
+  };
+
+  const handleSelectPinFromTap = (x: number, y: number) => {
+    const left = Math.max(4, Math.min(96, Number(((x / mapSize.width) * 100).toFixed(2))));
+    const top = Math.max(6, Math.min(94, Number(((y / mapSize.height) * 100).toFixed(2))));
+    const coord = unprojectMapToLatLng(
+      { leftPercent: left, topPercent: top },
+      selectedUniCoord,
+      { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+    );
+    const km = calculateDistanceKm(
+      coord.latitud,
+      coord.longitud,
+      selectedUniCoord.latitud,
+      selectedUniCoord.longitud
+    );
+    setDraftProperty((prev) => ({
+      ...prev,
+      pin: [left, top],
+      latitud: coord.latitud,
+      longitud: coord.longitud,
+      km,
     }));
   };
 
   const handlePickSampleAddress = (sample: { label: string; pin: [number, number] }) => {
     const [, maybeColonia] = sample.label.split(",");
+    const coord = unprojectMapToLatLng(
+      { leftPercent: sample.pin[0], topPercent: sample.pin[1] },
+      selectedUniCoord,
+      { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+    );
+    const km = calculateDistanceKm(
+      coord.latitud,
+      coord.longitud,
+      selectedUniCoord.latitud,
+      selectedUniCoord.longitud
+    );
     setDraftProperty((prev) => ({
       ...prev,
       address: sample.label,
       colonia: (maybeColonia ?? "Centro").trim(),
       pin: sample.pin,
-      km: kmFromPin(sample.pin),
+      latitud: coord.latitud,
+      longitud: coord.longitud,
+      km,
     }));
     setFieldErrors((prev) => ({ ...prev, address: "", colonia: "" }));
   };
@@ -686,8 +867,8 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
     setErrorMsg(null);
     setLoading(true);
     try {
-      const lat = Number((20.056 + (draftProperty.pin[1] - 50) * 0.0004).toFixed(6));
-      const lng = Number((-99.342 + (draftProperty.pin[0] - 50) * 0.0004).toFixed(6));
+      const lat = effectivePinCoord.latitud;
+      const lng = effectivePinCoord.longitud;
       const res = await authApi.crearPropiedad({
         nombre: name,
         direccion: address,
@@ -704,6 +885,9 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
         id: res.id,
         universityId: effectiveUniId,
         colonia,
+        latitud: lat,
+        longitud: lng,
+        km: effectiveDistanceKm,
       }));
       navigation.navigate("PublishUnit");
     } catch (err) {
@@ -870,21 +1054,28 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
 
         <Field
           label="Ubicación aproximada en el mapa"
-          hint={`Toca el mapa para mover el pin · ${kmText(draftProperty.km)} (${travelText(draftProperty.km)})`}
+          hint={`Toca el mapa para mover el pin · ${kmText(effectiveDistanceKm)} (${travelText(effectiveDistanceKm)})`}
         >
-          <Pressable onLayout={handleMapLayout} onPress={(e) => handleSelectPinFromTap(e.nativeEvent.locationX, e.nativeEvent.locationY)}>
-            <CampusMap university={draftProperty.universityName} height={196}>
-              <View
-                style={[
-                  styles.propertyPin,
-                  {
-                    left: `${draftProperty.pin[0]}%`,
-                    top: `${draftProperty.pin[1]}%`,
-                  },
-                ]}
+          <Pressable
+            onLayout={handleMapLayout}
+            onPress={(e) =>
+              handleSelectPinFromTap(e.nativeEvent.locationX, e.nativeEvent.locationY)
+            }
+          >
+            <CampusMap
+              university={draftProperty.universityName}
+              centerCoord={selectedUniCoord}
+              onTapCoordinate={handleTapMapCoordinate}
+              height={196}
+            >
+              <CampusMapGeoPin
+                latitud={effectivePinCoord.latitud}
+                longitud={effectivePinCoord.longitud}
               >
-                <Icon name="pin" size={16} color={colors.white} />
-              </View>
+                <View style={styles.propertyPin}>
+                  <Icon name="pin" size={16} color={colors.white} />
+                </View>
+              </CampusMapGeoPin>
             </CampusMap>
           </Pressable>
         </Field>
@@ -905,11 +1096,30 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
                     key={u.id}
                     accessibilityRole="button"
                     onPress={() => {
-                      setDraftProperty((prev) => ({
-                        ...prev,
-                        universityId: u.id,
-                        universityName: u.nombreYCampus,
-                      }));
+                      const nextUniCoord = {
+                        latitud: u.latitud,
+                        longitud: u.longitud,
+                      };
+                      setDraftProperty((prev) => {
+                        const nextCoord = unprojectMapToLatLng(
+                          { leftPercent: prev.pin[0], topPercent: prev.pin[1] },
+                          nextUniCoord,
+                          { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+                        );
+                        return {
+                          ...prev,
+                          universityId: u.id,
+                          universityName: u.nombreYCampus,
+                          latitud: nextCoord.latitud,
+                          longitud: nextCoord.longitud,
+                          km: calculateDistanceKm(
+                            nextCoord.latitud,
+                            nextCoord.longitud,
+                            nextUniCoord.latitud,
+                            nextUniCoord.longitud
+                          ),
+                        };
+                      });
                       if (fieldErrors.universityId)
                         setFieldErrors((prev) => ({ ...prev, universityId: "" }));
                     }}
@@ -1053,20 +1263,33 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
   };
 
   const handleUseSamplePhotos = () => {
+    setErrorMsg(null);
     setDraftUnit((prev) => ({
       ...prev,
       photos: [...DEFAULT_PHOTOS],
     }));
   };
 
-  const handleAddSamplePhoto = () => {
-    setDraftUnit((prev) => {
-      if (prev.photos.length >= 10) {
-        return prev;
-      }
-      const nextPhoto = DEFAULT_PHOTOS[prev.photos.length % DEFAULT_PHOTOS.length];
-      return { ...prev, photos: [...prev.photos, nextPhoto] };
-    });
+  const handlePickUnitPhotos = async (source: "camera" | "gallery") => {
+    setErrorMsg(null);
+    const remaining = MAX_UNIT_PHOTOS - draftUnit.photos.length;
+    try {
+      const picked = await pickUnitPhotosFromDevice(source, remaining);
+      if (picked.length === 0) return;
+      console.info("[PublishUnit:pickPhotos]", {
+        source,
+        added: picked.length,
+        totalAfter: Math.min(MAX_UNIT_PHOTOS, draftUnit.photos.length + picked.length),
+      });
+      setDraftUnit((prev) => ({
+        ...prev,
+        photos: [...prev.photos, ...picked].slice(0, MAX_UNIT_PHOTOS),
+      }));
+    } catch (err) {
+      console.warn("[PublishUnit:pickPhotos] failed", { source }, err);
+      const raw = err instanceof Error ? err.message : String(err);
+      setErrorMsg(raw);
+    }
   };
 
   const movePhoto = (index: number, delta: -1 | 1) => {
@@ -1179,6 +1402,11 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
       firstUploadUri = uploadFiles[0]?.uri?.slice(0, 48) ?? "none";
 
       currentStep = "subirFotosUnidad";
+      console.info("[PublishUnit:subirFotosUnidad]", {
+        unitId,
+        photoCount: uploadFiles.length,
+        firstType: uploadFiles[0]?.type ?? "none",
+      });
       await authApi.subirFotosUnidad(unitId, uploadFiles);
 
       currentStep = "actualizarZonaReglas";
@@ -1195,15 +1423,11 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
       navigation.navigate("PublishServices");
     } catch (err) {
       console.warn(`[PublishUnit:${currentStep}]`, { firstUploadUri }, err);
-      const uriHint = firstUploadUri ? ` · uri=${firstUploadUri}` : "";
       if (err instanceof ApiError) {
-        setErrorMsg(
-          `[${currentStep} · HTTP ${err.status}] ${err.detail || err.message}${uriHint}`
-        );
+        setErrorMsg(err.detail || err.message);
       } else {
-        const raw = err instanceof Error ? err.message : String(err);
         setErrorMsg(
-          `[${currentStep}] No pudimos registrar el espacio o subir las fotografías (${raw}${uriHint}).`
+          "No pudimos registrar el espacio o subir las fotografías. Verifica tus imágenes e inténtalo de nuevo."
         );
       }
     } finally {
@@ -1443,26 +1667,36 @@ export const PublishUnitScreen: React.FC<PublishUnitProps> = ({ navigation }) =>
 
         <Field
           label="Fotografías del espacio"
-          hint="La primera foto será la portada. Puedes reordenarlas con las flechas."
+          hint="Sube fotos reales desde tu teléfono (JPG/PNG, máx. 5 MB c/u, hasta 10). Se validan automáticamente para mantener contenido apto."
         >
           <View style={styles.photoActionsRow}>
             <Button
               size="sm"
-              variant="secondary"
+              variant="primary"
               full={false}
-              onPress={handleUseSamplePhotos}
-              icon={<Icon name="camera" size={14} color={colors.ink} />}
+              disabled={draftUnit.photos.length >= MAX_UNIT_PHOTOS}
+              onPress={() => void handlePickUnitPhotos("gallery")}
+              icon={<Icon name="plus" size={14} color={colors.white} />}
             >
-              Usar 3 fotos de ejemplo
+              Elegir de galería
             </Button>
             <Button
               size="sm"
               variant="secondary"
               full={false}
-              onPress={handleAddSamplePhoto}
-              icon={<Icon name="plus" size={14} color={colors.ink} />}
+              disabled={draftUnit.photos.length >= MAX_UNIT_PHOTOS}
+              onPress={() => void handlePickUnitPhotos("camera")}
+              icon={<Icon name="camera" size={14} color={colors.ink} />}
             >
-              Agregar foto
+              Tomar foto
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              full={false}
+              onPress={handleUseSamplePhotos}
+            >
+              Ejemplos
             </Button>
           </View>
 
@@ -1564,10 +1798,13 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
     setDraftUnit,
     publishCompletedUnit,
     resetDraftPublication,
+    refreshProfile,
+    refreshExploration,
   } = useAppData();
 
   const [loading, setLoading] = useState(false);
   const [publishedId, setPublishedId] = useState<string | null>(null);
+  const [publishedDirectly, setPublishedDirectly] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const selectedNames = draftUnit.services.map((s) => s.name);
@@ -1636,12 +1873,18 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
           modalidad: toModalidadServicioEnum(s.included),
           montoMensualMxn: s.included ? null : Number(s.amount) || 0,
         }));
-      await authApi.actualizarServiciosUnidad(draftUnit.id, payload);
+      const updatedUnit = await authApi.actualizarServiciosUnidad(draftUnit.id, payload);
+      const isAlreadyPublished = updatedUnit.estadoPublicacion === "Aprobada";
 
       const unitId = draftUnit.id;
       publishCompletedUnit(unitId);
       resetDraftPublication();
+      setPublishedDirectly(isAlreadyPublished);
       setPublishedId(unitId);
+      if (isAlreadyPublished) {
+        void refreshProfile();
+        void refreshExploration();
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.detail || err.message);
@@ -1657,38 +1900,50 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
     return (
       <View style={styles.screen}>
         <PageHeader
-          title="Espacio configurado"
-          subtitle="Continúa con la verificación documental para enviarlo a revisión"
+          title={publishedDirectly ? "Espacio publicado" : "Espacio configurado"}
+          subtitle={
+            publishedDirectly
+              ? "Tu cuenta ya está verificada y el espacio ya es visible para los estudiantes"
+              : "Continúa con la verificación documental para enviarlo a revisión"
+          }
         />
         <ScrollView style={styles.flex} contentContainerStyle={styles.body}>
           <View style={styles.successCard}>
             <Icon name="shield" size={34} color={colors.mintDark} />
-            <Text style={styles.successTitle}>¡Espacio y servicios guardados!</Text>
+            <Text style={styles.successTitle}>
+              {publishedDirectly ? "¡Espacio publicado con éxito!" : "¡Espacio y servicios guardados!"}
+            </Text>
             <Text style={styles.successBody}>
-              Para enviar tu primera publicación a revisión, sube tu identificación oficial (INE) y el comprobante de domicilio o propiedad.
+              {publishedDirectly
+                ? "Al contar con tu verificación de arrendador aprobada, tu espacio ya se encuentra publicado y disponible en el mapa y listado de búsqueda."
+                : "Para enviar tu primera publicación a revisión, sube tu identificación oficial (INE) y el comprobante de domicilio o propiedad."}
             </Text>
             <View style={{ marginBottom: 6 }}>
-              <Tag tone="gold">Borrador listo para verificar</Tag>
+              <Tag tone={publishedDirectly ? "mint" : "gold"}>
+                {publishedDirectly ? "Publicado y visible" : "Borrador listo para verificar"}
+              </Tag>
             </View>
             <View style={styles.successButtons}>
+              {!publishedDirectly ? (
+                <Button
+                  onPress={() =>
+                    navigation.reset({
+                      index: 1,
+                      routes: [
+                        { name: "FirstEntry", params: { initialTab: "Perfil" } },
+                        {
+                          name: "VerificationUpload",
+                          params: { unitId: publishedId, fromPublishFlow: true },
+                        },
+                      ],
+                    })
+                  }
+                >
+                  Subir documentos y enviar a revisión
+                </Button>
+              ) : null}
               <Button
-                onPress={() =>
-                  navigation.reset({
-                    index: 1,
-                    routes: [
-                      { name: "FirstEntry", params: { initialTab: "Perfil" } },
-                      {
-                        name: "VerificationUpload",
-                        params: { unitId: publishedId, fromPublishFlow: true },
-                      },
-                    ],
-                  })
-                }
-              >
-                Subir documentos y enviar a revisión
-              </Button>
-              <Button
-                variant="secondary"
+                variant={publishedDirectly ? "primary" : "secondary"}
                 onPress={() =>
                   navigation.reset({
                     index: 1,
@@ -1702,7 +1957,7 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
                 Ver vista previa de mi unidad
               </Button>
               <Button
-                variant="ghost"
+                variant={publishedDirectly ? "secondary" : "ghost"}
                 onPress={() =>
                   navigation.reset({
                     index: 0,
@@ -1871,11 +2126,22 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
       .obtenerMiExpediente()
       .then((data) => {
         if (!active) return;
+        console.info("[VerifyMount:obtenerMiExpediente]", {
+          estado: data.estado,
+          ine: data.documentosRecibidos.ine,
+          comprobante: data.documentosRecibidos.comprobante,
+          autoCompletada: data.revisionAutomaticaCompletada,
+          decisionPendiente: data.decisionPendiente,
+          motivo: data.decision?.motivo ?? null,
+          fechaDecision: data.decision?.fecha ?? null,
+        });
         setExpediente(data);
-        if (data.estado === "EnRevision" && !data.revisionAutomaticaCompletada) {
+        if (data.estado === "EnRevision" && data.decisionPendiente) {
           setMlReviewActive(true);
           setMlRemainingSeconds(computeRemainingMlSeconds(data.fechaSolicitud));
           setMlPollTimedOut(false);
+        } else if (data.estado === "Rechazado" && data.decision?.motivo) {
+          setErrorMsg(data.decision.motivo);
         }
       })
       .catch((err) => {
@@ -1932,6 +2198,12 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           return;
         }
         if (exp?.estado === "Rechazado") {
+          console.warn("[MlPoll] expediente rechazado", {
+            estado: exp.estado,
+            ine: exp.documentosRecibidos.ine,
+            comprobante: exp.documentosRecibidos.comprobante,
+            motivo: exp.decision?.motivo ?? null,
+          });
           setMlReviewActive(false);
           setMlPollTimedOut(false);
           setSubmittedPublication(null);
@@ -1942,6 +2214,27 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           return;
         }
         if (isFinalFallbackCheck) {
+          // Margen de 4 s por desfase leve entre reloj del teléfono y servidor Azure
+          await new Promise((resolve) => setTimeout(resolve, 4000));
+          if (!active) return;
+          const graceExp = await authApi.obtenerMiExpediente().catch(() => null);
+          if (!active) return;
+          if (graceExp) {
+            setExpediente(graceExp);
+          }
+          if (graceExp?.estado === "Aprobado") {
+            setMlReviewActive(false);
+            setMlPollTimedOut(false);
+            await refreshProfile();
+            if (!active) return;
+            setSuccessNotice(
+              "¡Verificación completada! Tus documentos fueron validados y tu espacio ya está publicado."
+            );
+            return;
+          }
+          console.warn("[MlPoll] Final fallback check still pending", {
+            estado: graceExp?.estado ?? exp?.estado ?? "unknown",
+          });
           setMlReviewActive(false);
           setMlPollTimedOut(true);
         }
@@ -2005,6 +2298,16 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           archivo: picked,
           nombreArchivoOriginal: picked.name,
         });
+        console.info("[VerifyINE] uploaded", {
+          archivo: picked.name,
+          mimeType: picked.type,
+          estado: updated.estado,
+          ine: updated.documentosRecibidos.ine,
+          comprobante: updated.documentosRecibidos.comprobante,
+          autoCompletada: updated.revisionAutomaticaCompletada,
+          decisionPendiente: updated.decisionPendiente,
+          motivo: updated.decision?.motivo ?? null,
+        });
         setExpediente(updated);
         setSuccessNotice(
           `Identificación oficial (${picked.name}) recibida y cifrada correctamente.`
@@ -2015,6 +2318,16 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
           archivo: picked,
           nombreArchivoOriginal: picked.name,
         });
+        console.info("[VerifyComprobante] uploaded", {
+          archivo: picked.name,
+          mimeType: picked.type,
+          estado: updated.estado,
+          ine: updated.documentosRecibidos.ine,
+          comprobante: updated.documentosRecibidos.comprobante,
+          autoCompletada: updated.revisionAutomaticaCompletada,
+          decisionPendiente: updated.decisionPendiente,
+          motivo: updated.decision?.motivo ?? null,
+        });
         setExpediente(updated);
         setSuccessNotice(
           `Comprobante de propiedad (${picked.name}) recibido correctamente.`
@@ -2023,11 +2336,7 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
     } catch (err) {
       console.warn(isIne ? "[VerifyINE]" : "[VerifyComprobante]", err);
       if (err instanceof ApiError) {
-        setErrorMsg(
-          `[${isIne ? "subirINE" : "subirComprobante"} · HTTP ${err.status}] ${
-            err.detail || err.message
-          }`
-        );
+        setErrorMsg(err.detail || err.message);
       } else {
         const raw = err instanceof Error ? err.message : String(err);
         setErrorMsg(raw);
@@ -2046,7 +2355,17 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
     setSuccessNotice(null);
     setSubmittingPublication(true);
     try {
+      console.info("[SubmitPublication] sending", {
+        expedienteEstado: expediente?.estado ?? "none",
+        ine: expediente?.documentosRecibidos.ine ?? false,
+        comprobante: expediente?.documentosRecibidos.comprobante ?? false,
+      });
       const res = await authApi.enviarPrimeraPublicacion();
+      console.info("[SubmitPublication] response", {
+        id: res.id,
+        estado: res.estado,
+        fechaEnvio: res.fechaEnvio,
+      });
       setSubmittedPublication(res);
       await refreshProfile();
       if (res.estado === "Aprobada") {
@@ -2061,6 +2380,12 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
         setSubmittedPublication(null);
         const latestExp = await authApi.obtenerMiExpediente().catch(() => null);
         if (latestExp) {
+          console.warn("[SubmitPublication] expediente rechazado", {
+            estado: latestExp.estado,
+            ine: latestExp.documentosRecibidos.ine,
+            comprobante: latestExp.documentosRecibidos.comprobante,
+            motivo: latestExp.decision?.motivo ?? null,
+          });
           setExpediente(latestExp);
         }
         setErrorMsg(
@@ -2077,8 +2402,30 @@ export const VerificationUploadScreen: React.FC<VerificationUploadProps> = ({
       }
     } catch (err) {
       if (err instanceof ApiError) {
+        console.warn("[SubmitPublication] API error", {
+          status: err.status,
+          detail: err.detail,
+          message: err.message,
+        });
+        const refreshed = await authApi.obtenerMiExpediente().catch(() => null);
+        if (refreshed) {
+          console.warn("[SubmitPublication] expediente tras error", {
+            estado: refreshed.estado,
+            ine: refreshed.documentosRecibidos.ine,
+            comprobante: refreshed.documentosRecibidos.comprobante,
+            autoCompletada: refreshed.revisionAutomaticaCompletada,
+            decisionPendiente: refreshed.decisionPendiente,
+            motivo: refreshed.decision?.motivo ?? null,
+          });
+          setExpediente(refreshed);
+          if (refreshed.estado === "Rechazado" && refreshed.decision?.motivo) {
+            setErrorMsg(refreshed.decision.motivo);
+            return;
+          }
+        }
         setErrorMsg(err.detail || err.message);
       } else {
+        console.warn("[SubmitPublication] unexpected error", err);
         setErrorMsg("No pudimos enviar la publicación a revisión. Inténtalo de nuevo.");
       }
     } finally {
@@ -2640,7 +2987,6 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   propertyPin: {
-    position: "absolute",
     marginLeft: -16,
     marginTop: -16,
     width: 32,

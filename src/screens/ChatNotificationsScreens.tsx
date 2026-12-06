@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Animated,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -144,6 +145,52 @@ type ChatThreadProps = NativeStackScreenProps<RootStackParamList, "ChatThread">;
  * - GET /api/v1/conversaciones/{conversationId}/mensajes (paginación por cursor)
  * - POST /api/v1/conversaciones/{conversationId}/mensajes (envío con control 429)
  */
+/**
+ * Entrada suave (fade + slide up 120 ms) para burbujas de mensaje en Chat.
+ */
+function AnimatedChatBubble({
+  isMine,
+  animate = false,
+  children,
+}: {
+  isMine: boolean;
+  animate?: boolean;
+  children: React.ReactNode;
+}) {
+  const [opacity] = useState(() => new Animated.Value(animate ? 0 : 1));
+  const [translateY] = useState(() => new Animated.Value(animate ? 8 : 0));
+
+  useEffect(() => {
+    if (!animate) return;
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [animate, opacity, translateY]);
+
+  return (
+    <Animated.View
+      style={[
+        styles.bubbleRow,
+        isMine ? styles.bubbleRowMine : styles.bubbleRowOther,
+        { opacity, transform: [{ translateY }] },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route }) => {
   const {
     conversationId,
@@ -156,6 +203,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
 
   const tokenAccountId = getAccountIdFromToken(sessionStorage.getAccessToken());
   const [messages, setMessages] = useState<MensajeItemResponse[]>([]);
+  const [animatedMsgIds, setAnimatedMsgIds] = useState<Record<string, true>>({});
   const [cursor, setCursor] = useState<CursorMensajesResponse | null>(null);
   const [serverAviso, setServerAviso] = useState<string | null>(null);
   const [myAccountId, setMyAccountId] = useState<string | null>(tokenAccountId);
@@ -369,6 +417,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
       setMyAccountId(sent.remitenteAccountId);
       sessionStorage.markOwnLastMessage(conversationId, sent.texto, sent.enviadoEn);
       void sessionStorage.markConversationRead(conversationId, sent.enviadoEn, sent.texto);
+      setAnimatedMsgIds((prev) => ({ ...prev, [sent.id]: true }));
       setMessages((prev) =>
         mergeMessagesChronologically(prev, [
           {
@@ -410,8 +459,9 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
     >
       <PageHeader
         title={otherName || "Conversación"}
-        subtitle={unitTitle || "Chat directo en UniHome"}
+        subtitle={unitId || unitTitle ? undefined : "Chat directo en UniHome"}
         onBack={() => navigation.goBack()}
+        showBrandBar={false}
       />
 
       {unitId || unitTitle ? (
@@ -431,17 +481,14 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
             pressed && unitId ? styles.unitContextBarPressed : null,
           ]}
         >
-          <Icon name="building" size={15} color={colors.coralDark} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.unitContextLabel}>Unidad en consulta</Text>
-            <Text style={styles.unitContextTitle} numberOfLines={1}>
-              {unitTitle || "Espacio UniHome"}
-            </Text>
-          </View>
+          <Icon name="building" size={14} color={colors.coralDark} />
+          <Text style={styles.unitContextTitle} numberOfLines={1}>
+            {unitTitle || "Espacio UniHome"}
+          </Text>
           {unitId ? (
             <View style={styles.unitContextAction}>
               <Text style={styles.unitContextActionText}>Ver unidad</Text>
-              <Icon name="chevRight" size={15} color={colors.coralDark} />
+              <Icon name="chevRight" size={14} color={colors.coralDark} />
             </View>
           ) : null}
         </Pressable>
@@ -519,12 +566,10 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
               const isCopied = copiedMsgId === msg.id;
 
               return (
-                <View
+                <AnimatedChatBubble
                   key={msg.id}
-                  style={[
-                    styles.bubbleRow,
-                    isMine ? styles.bubbleRowMine : styles.bubbleRowOther,
-                  ]}
+                  isMine={isMine}
+                  animate={Boolean(animatedMsgIds[msg.id])}
                 >
                   <View
                     style={[
@@ -706,7 +751,7 @@ export const ChatThreadScreen: React.FC<ChatThreadProps> = ({ navigation, route 
                       {formatTimestampShort(msg.enviadoEn)}
                     </Text>
                   </View>
-                </View>
+                </AnimatedChatBubble>
               );
             })}
           </View>
@@ -1505,9 +1550,9 @@ const styles = StyleSheet.create({
   unitContextBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 16,
-    paddingVertical: 9,
+    paddingVertical: 7,
     backgroundColor: colors.coralSoft,
     borderBottomWidth: 1,
     borderBottomColor: "#f3d5d1",
@@ -1515,15 +1560,9 @@ const styles = StyleSheet.create({
   unitContextBarPressed: {
     opacity: 0.8,
   },
-  unitContextLabel: {
-    fontSize: 10.5,
-    fontWeight: "700",
-    color: colors.coralDark,
-    textTransform: "uppercase",
-    letterSpacing: 0.4,
-  },
   unitContextTitle: {
-    fontSize: 13,
+    flex: 1,
+    fontSize: 12.5,
     fontWeight: "700",
     color: colors.ink,
   },

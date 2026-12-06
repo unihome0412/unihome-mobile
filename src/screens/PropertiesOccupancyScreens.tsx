@@ -23,6 +23,7 @@ import {
   inputStyle,
   Note,
   PageHeader,
+  SkeletonList,
   Tag,
 } from "../components/ui";
 import { useOptionalAppData } from "../context/AppDataContext";
@@ -125,6 +126,7 @@ export interface MyPropertiesContentProps {
     addListener?: MyPropertiesProps["navigation"]["addListener"];
   };
   embedded?: boolean;
+  headerRight?: React.ReactNode;
 }
 
 /**
@@ -135,6 +137,7 @@ export interface MyPropertiesContentProps {
 export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
   navigation,
   embedded = false,
+  headerRight,
 }) => {
   const [tipoFilter, setTipoFilter] = useState<TipoPropiedadFilter>("Todas");
   const [estadoFilter, setEstadoFilter] = useState<EstadoHabitacionFilter>("Todos");
@@ -283,41 +286,10 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
                 Administra tus inmuebles, habitaciones e inquilinos
               </Text>
             </View>
-            {showFiltersControl ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Mostrar u ocultar filtros de espacios"
-                onPress={() => setFiltersOpen((prev) => !prev)}
-                style={[
-                  styles.filterToggleBtn,
-                  filtersOpen || activeFiltersCount > 0
-                    ? styles.filterToggleBtnActive
-                    : null,
-                ]}
-              >
-                <Icon
-                  name="sliders"
-                  size={15}
-                  color={
-                    filtersOpen || activeFiltersCount > 0
-                      ? colors.coralDark
-                      : colors.slate700
-                  }
-                />
-                <Text
-                  style={[
-                    styles.filterToggleText,
-                    filtersOpen || activeFiltersCount > 0
-                      ? styles.filterToggleTextActive
-                      : null,
-                  ]}
-                >
-                  {activeFiltersCount > 0 ? `Filtros (${activeFiltersCount})` : "Filtros"}
-                </Text>
-              </Pressable>
-            ) : null}
+            {headerRight ?? null}
           </View>
-        ) : showFiltersControl ? (
+        ) : null}
+        {showFiltersControl ? (
           <View style={styles.filterBarRow}>
             <Pressable
               accessibilityRole="button"
@@ -424,10 +396,7 @@ export const MyPropertiesContent: React.FC<MyPropertiesContentProps> = ({
         ) : null}
 
         {loading ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="large" color={colors.coral} />
-            <Text style={styles.loadingText}>Consultando tus propiedades...</Text>
-          </View>
+          <SkeletonList count={3} label="Consultando tus propiedades..." />
         ) : properties.length === 0 ? (
           <View style={styles.emptyCard}>
             <Icon name="building" size={28} color={colors.coralDark} />
