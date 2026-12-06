@@ -1798,10 +1798,13 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
     setDraftUnit,
     publishCompletedUnit,
     resetDraftPublication,
+    refreshProfile,
+    refreshExploration,
   } = useAppData();
 
   const [loading, setLoading] = useState(false);
   const [publishedId, setPublishedId] = useState<string | null>(null);
+  const [publishedDirectly, setPublishedDirectly] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const selectedNames = draftUnit.services.map((s) => s.name);
@@ -1870,12 +1873,18 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
           modalidad: toModalidadServicioEnum(s.included),
           montoMensualMxn: s.included ? null : Number(s.amount) || 0,
         }));
-      await authApi.actualizarServiciosUnidad(draftUnit.id, payload);
+      const updatedUnit = await authApi.actualizarServiciosUnidad(draftUnit.id, payload);
+      const isAlreadyPublished = updatedUnit.estadoPublicacion === "Aprobada";
 
       const unitId = draftUnit.id;
       publishCompletedUnit(unitId);
       resetDraftPublication();
+      setPublishedDirectly(isAlreadyPublished);
       setPublishedId(unitId);
+      if (isAlreadyPublished) {
+        void refreshProfile();
+        void refreshExploration();
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.detail || err.message);
@@ -1891,38 +1900,50 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
     return (
       <View style={styles.screen}>
         <PageHeader
-          title="Espacio configurado"
-          subtitle="Continúa con la verificación documental para enviarlo a revisión"
+          title={publishedDirectly ? "Espacio publicado" : "Espacio configurado"}
+          subtitle={
+            publishedDirectly
+              ? "Tu cuenta ya está verificada y el espacio ya es visible para los estudiantes"
+              : "Continúa con la verificación documental para enviarlo a revisión"
+          }
         />
         <ScrollView style={styles.flex} contentContainerStyle={styles.body}>
           <View style={styles.successCard}>
             <Icon name="shield" size={34} color={colors.mintDark} />
-            <Text style={styles.successTitle}>¡Espacio y servicios guardados!</Text>
+            <Text style={styles.successTitle}>
+              {publishedDirectly ? "¡Espacio publicado con éxito!" : "¡Espacio y servicios guardados!"}
+            </Text>
             <Text style={styles.successBody}>
-              Para enviar tu primera publicación a revisión, sube tu identificación oficial (INE) y el comprobante de domicilio o propiedad.
+              {publishedDirectly
+                ? "Al contar con tu verificación de arrendador aprobada, tu espacio ya se encuentra publicado y disponible en el mapa y listado de búsqueda."
+                : "Para enviar tu primera publicación a revisión, sube tu identificación oficial (INE) y el comprobante de domicilio o propiedad."}
             </Text>
             <View style={{ marginBottom: 6 }}>
-              <Tag tone="gold">Borrador listo para verificar</Tag>
+              <Tag tone={publishedDirectly ? "mint" : "gold"}>
+                {publishedDirectly ? "Publicado y visible" : "Borrador listo para verificar"}
+              </Tag>
             </View>
             <View style={styles.successButtons}>
+              {!publishedDirectly ? (
+                <Button
+                  onPress={() =>
+                    navigation.reset({
+                      index: 1,
+                      routes: [
+                        { name: "FirstEntry", params: { initialTab: "Perfil" } },
+                        {
+                          name: "VerificationUpload",
+                          params: { unitId: publishedId, fromPublishFlow: true },
+                        },
+                      ],
+                    })
+                  }
+                >
+                  Subir documentos y enviar a revisión
+                </Button>
+              ) : null}
               <Button
-                onPress={() =>
-                  navigation.reset({
-                    index: 1,
-                    routes: [
-                      { name: "FirstEntry", params: { initialTab: "Perfil" } },
-                      {
-                        name: "VerificationUpload",
-                        params: { unitId: publishedId, fromPublishFlow: true },
-                      },
-                    ],
-                  })
-                }
-              >
-                Subir documentos y enviar a revisión
-              </Button>
-              <Button
-                variant="secondary"
+                variant={publishedDirectly ? "primary" : "secondary"}
                 onPress={() =>
                   navigation.reset({
                     index: 1,
@@ -1936,7 +1957,7 @@ export const PublishServicesScreen: React.FC<PublishServicesProps> = ({ navigati
                 Ver vista previa de mi unidad
               </Button>
               <Button
-                variant="ghost"
+                variant={publishedDirectly ? "secondary" : "ghost"}
                 onPress={() =>
                   navigation.reset({
                     index: 0,
