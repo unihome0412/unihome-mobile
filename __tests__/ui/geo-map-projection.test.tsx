@@ -170,8 +170,8 @@ describe("Proyección Web Mercator, distancia Haversine y colocación en CampusM
     const json = JSON.stringify(tree.toJSON());
     expect(json).toContain("$4,200");
     expect(json).not.toContain("$9,999");
-    expect(json).toContain("UTTT-Norte");
-    expect(json).toContain("BUAP");
-    expect(json).toContain("km");
+    expect(json).toContain(uttt.nombre);
+    expect(json).not.toContain("UTTT-Norte");
+    expect(json).not.toContain("BUAP");
   });
 });

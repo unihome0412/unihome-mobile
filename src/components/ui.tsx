@@ -13,7 +13,6 @@ import {
   Image,
   type LayoutChangeEvent,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -472,6 +471,16 @@ export function Button({
 }) {
   const effectiveVariant = secondary ? "secondary" : variant;
   const isDisabled = disabled || loading;
+  const [pressScale] = useState(() => new Animated.Value(1));
+
+  const animatePress = (toValue: number) => {
+    Animated.spring(pressScale, {
+      toValue,
+      friction: 7,
+      tension: 180,
+      useNativeDriver: false,
+    }).start();
+  };
 
   const variantStyle =
     effectiveVariant === "secondary"
@@ -495,21 +504,31 @@ export function Button({
         : styles.buttonBase;
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ disabled: isDisabled }}
-      onPress={onPress}
-      disabled={isDisabled}
-      style={({ pressed }) => [
-        styles.buttonBase,
-        sizeStyle,
-        !full ? { width: "auto", alignSelf: "flex-start" } : null,
-        variantStyle,
-        isDisabled && styles.buttonDisabled,
-        pressed && !isDisabled && styles.buttonPressed,
-        style,
+    <Animated.View
+      style={[
+        !full ? { alignSelf: "flex-start" } : { width: "100%" },
+        { transform: [{ scale: pressScale }] },
       ]}
     >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled: isDisabled }}
+        onPress={onPress}
+        onPressIn={() => {
+          if (!isDisabled) animatePress(0.97);
+        }}
+        onPressOut={() => animatePress(1)}
+        disabled={isDisabled}
+        style={({ pressed }) => [
+          styles.buttonBase,
+          sizeStyle,
+          !full ? { width: "auto", alignSelf: "flex-start" } : null,
+          variantStyle,
+          isDisabled && styles.buttonDisabled,
+          pressed && !isDisabled && styles.buttonPressed,
+          style,
+        ]}
+      >
       <View style={styles.buttonContent}>
         {loading ? (
           <ActivityIndicator
@@ -531,6 +550,7 @@ export function Button({
         {!loading && icon ? icon : null}
       </View>
     </Pressable>
+    </Animated.View>
   );
 }
 
@@ -910,8 +930,6 @@ export function CampusMap({
   university,
   onSelectCampus,
   onMapInteract,
-  universityMarkers = [],
-  onSelectUniversityMarker,
   centerCoord,
   tileZoom = DEFAULT_CAMPUS_TILE_ZOOM,
   onTapCoordinate,
@@ -1160,48 +1178,6 @@ export function CampusMap({
     [255, 210],
   ];
 
-  const projectedUniversities = useMemo(() => {
-    return universityMarkers
-      .filter((u) => !u.selected)
-      .map((uni) => {
-        const projected = projectLatLngToMap(
-          { latitud: uni.latitud, longitud: uni.longitud },
-          { latitud: effectiveLat, longitud: effectiveLng },
-          {
-            viewportWidth: viewportSize.width,
-            viewportHeight: viewportSize.height,
-            tileZoom,
-          }
-        );
-        const distanceKm = calculateDistanceKm(
-          effectiveLat,
-          effectiveLng,
-          uni.latitud,
-          uni.longitud
-        );
-        return {
-          uni,
-          projected,
-          distanceKm,
-        };
-      })
-      .sort((a, b) => a.distanceKm - b.distanceKm);
-  }, [
-    effectiveLat,
-    effectiveLng,
-    tileZoom,
-    universityMarkers,
-    viewportSize.height,
-    viewportSize.width,
-  ]);
-
-  const inGridUniversities = projectedUniversities.filter(
-    (item) => item.projected.isWithinTileGrid
-  );
-  const offGridUniversities = projectedUniversities.filter(
-    (item) => !item.projected.isWithinTileGrid
-  );
-
   const projectionCtxValue = useMemo<CampusMapProjectionContextValue>(
     () => ({
       centerLat: effectiveLat,
@@ -1331,74 +1307,19 @@ export function CampusMap({
             </View>
           </Pressable>
 
-          {/* Universidades cercanas que caen dentro de la cuadrícula geográfica 3×3 */}
-          {inGridUniversities.map(({ uni, projected }) => (
-            <Pressable
-              key={uni.id}
-              accessibilityRole="button"
-              accessibilityLabel={`Seleccionar campus ${uni.siglas}`}
-              onPress={() => {
-                onMapInteract?.();
-                animateToCenter(1.15);
-                onSelectUniversityMarker?.(uni);
-              }}
-              style={[
-                styles.secondaryUniMarker,
-                {
-                  left: `${projected.leftPercent}%`,
-                  top: `${projected.topPercent}%`,
-                },
-              ]}
-            >
-              <Icon name="school" size={12} color={colors.coralDark} />
-              <Text numberOfLines={1} style={styles.secondaryUniMarkerText}>
-                {uni.siglas}
-              </Text>
-            </Pressable>
-          ))}
-
           {children}
         </Animated.View>
 
-        {/* Selector discreto para campus fuera del área geográfica visible (con distancia real Haversine) */}
-        {offGridUniversities.length > 0 && onSelectUniversityMarker ? (
-          <View style={styles.offGridUniBar}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.offGridUniScroll}
-            >
-              {offGridUniversities.map(({ uni, distanceKm }) => (
-                <Pressable
-                  key={uni.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Cambiar a ${uni.siglas} a ${distanceKm.toFixed(1)} km`}
-                  onPress={() => {
-                    onMapInteract?.();
-                    onSelectUniversityMarker(uni);
-                  }}
-                  style={styles.offGridUniChip}
-                >
-                  <Icon name="school" size={11} color={colors.coralDark} />
-                  <Text numberOfLines={1} style={styles.offGridUniChipText}>
-                    {uni.siglas} ·{" "}
-                    {distanceKm >= 10
-                      ? `${Math.round(distanceKm)} km`
-                      : `${distanceKm.toFixed(1)} km`}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          </View>
-        ) : null}
-
-        {/* Controles flotantes de Zoom y Centrado tipo Google Maps */}
+        {/* Controles flotantes discretos de Zoom y Centrado */}
         <View style={styles.mapZoomControls}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Acercar mapa"
             onPress={() => changeZoom(0.25)}
-            style={styles.mapZoomBtn}
+            style={({ pressed }) => [
+              styles.mapZoomBtn,
+              pressed ? styles.mapZoomBtnPressed : null,
+            ]}
           >
             <Text style={styles.mapZoomBtnText}>+</Text>
           </Pressable>
@@ -1406,7 +1327,10 @@ export function CampusMap({
             accessibilityRole="button"
             accessibilityLabel="Alejar mapa"
             onPress={() => changeZoom(-0.25)}
-            style={styles.mapZoomBtn}
+            style={({ pressed }) => [
+              styles.mapZoomBtn,
+              pressed ? styles.mapZoomBtnPressed : null,
+            ]}
           >
             <Text style={styles.mapZoomBtnText}>−</Text>
           </Pressable>
@@ -1417,9 +1341,12 @@ export function CampusMap({
               onMapInteract?.();
               animateToCenter(1);
             }}
-            style={styles.mapZoomBtn}
+            style={({ pressed }) => [
+              styles.mapZoomBtn,
+              pressed ? styles.mapZoomBtnPressed : null,
+            ]}
           >
-            <Icon name="compass" size={14} color={colors.ink} />
+            <Icon name="compass" size={12} color={colors.slate700} />
           </Pressable>
         </View>
 
@@ -1461,7 +1388,7 @@ const styles = StyleSheet.create({
     opacity: 0.45,
   },
   buttonPressed: {
-    transform: [{ scale: 0.98 }],
+    transform: [{ scale: 0.97 }],
   },
   buttonContent: {
     flexDirection: "row",
@@ -1706,76 +1633,31 @@ const styles = StyleSheet.create({
     shadowRadius: 5,
     elevation: 4,
   },
-  secondaryUniMarker: {
-    position: "absolute",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    borderRadius: 999,
-    borderWidth: 1.5,
-    borderColor: colors.coralDark,
-    backgroundColor: colors.white,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    elevation: 3,
-    maxWidth: 110,
-    transform: [{ translateX: -40 }, { translateY: -14 }],
-  },
-  secondaryUniMarkerText: {
-    fontSize: 10.5,
-    fontWeight: "800",
-    color: colors.coralDeep,
-  },
-  offGridUniBar: {
-    position: "absolute",
-    left: 10,
-    right: 54,
-    top: 10,
-  },
-  offGridUniScroll: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingRight: 4,
-  },
-  offGridUniChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: "rgba(255,255,255,0.94)",
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    elevation: 2,
-  },
-  offGridUniChipText: {
-    fontSize: 10.5,
-    fontWeight: "700",
-    color: colors.ink,
-  },
   mapZoomControls: {
     position: "absolute",
     right: 10,
     top: 10,
-    gap: 6,
+    gap: 5,
   },
   mapZoomBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 30,
+    height: 30,
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: "rgba(255,255,255,0.94)",
+    borderColor: colors.slate200,
+    backgroundColor: "rgba(255,255,255,0.86)",
     alignItems: "center",
     justifyContent: "center",
-    elevation: 3,
+    elevation: 2,
+  },
+  mapZoomBtnPressed: {
+    transform: [{ scale: 0.94 }],
+    backgroundColor: colors.white,
   },
   mapZoomBtnText: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: colors.ink,
+    fontSize: 14,
+    fontWeight: "700",
+    color: colors.slate700,
   },
   mapInteractiveBadge: {
     position: "absolute",

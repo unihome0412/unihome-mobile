@@ -376,6 +376,263 @@ function formatCompactPinDistance(km: number): string {
   return km >= 10 ? `${Math.round(km)} km` : `${km.toFixed(1)} km`;
 }
 
+interface RawMapPinItem {
+  id: string;
+  price: number;
+  latitud: number;
+  longitud: number;
+  distanceKm: number;
+}
+
+function computePinCollisionOffsets(
+  pins: RawMapPinItem[],
+  centerCoord: { latitud: number; longitud: number }
+): (RawMapPinItem & { offsetX: number; offsetY: number })[] {
+  const placed: { leftPct: number; topPct: number }[] = [];
+  return pins.map((pin) => {
+    const projected = projectLatLngToMap(
+      { latitud: pin.latitud, longitud: pin.longitud },
+      centerCoord
+    );
+    let offsetX = 0;
+    let offsetY = 0;
+    let effLeft = projected.leftPercent;
+    let effTop = projected.topPercent;
+
+    // Evitar tapar el pin y etiqueta de la universidad activa en el centro (50%, 50%)
+    if (Math.abs(effLeft - 50) < 13 && effTop > 36 && effTop < 58) {
+      const nudgeY = effTop < 48 ? -26 : 26;
+      offsetY += nudgeY;
+      effTop += nudgeY * 0.32;
+    }
+
+    // Separar pines cercanos entre sí para evitar encimamientos
+    let collisionStep = 0;
+    for (const prev of placed) {
+      if (Math.abs(effLeft - prev.leftPct) < 18 && Math.abs(effTop - prev.topPct) < 9) {
+        collisionStep += 1;
+        const dirX = collisionStep % 2 === 1 ? 1 : -1;
+        const dirY = effTop >= prev.topPct ? 1 : -1;
+        const dxPx = dirX * 18;
+        const dyPx = dirY * (18 + Math.floor((collisionStep - 1) / 2) * 14);
+        offsetX += dxPx;
+        offsetY += dyPx;
+        effLeft += dxPx * 0.28;
+        effTop += dyPx * 0.32;
+      }
+    }
+
+    placed.push({ leftPct: effLeft, topPct: effTop });
+    return { ...pin, offsetX, offsetY };
+  });
+}
+
+function AnimatedMapPin({
+  isSelected,
+  offsetX,
+  offsetY,
+  pinLabel,
+  onPress,
+}: {
+  isSelected: boolean;
+  offsetX: number;
+  offsetY: number;
+  pinLabel: string;
+  onPress: () => void;
+}) {
+  const [scaleAnim] = useState(() => new Animated.Value(isSelected ? 1.08 : 1));
+
+  useEffect(() => {
+    const anim = Animated.spring(scaleAnim, {
+      toValue: isSelected ? 1.08 : 1,
+      friction: 6,
+      tension: 150,
+      useNativeDriver: false,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [isSelected, scaleAnim]);
+
+  return (
+    <Animated.View
+      style={{
+        transform: [
+          { translateX: offsetX },
+          { translateY: offsetY },
+          { scale: scaleAnim },
+        ],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Alojamiento ${pinLabel}`}
+        onPress={onPress}
+        style={[styles.pricePin, isSelected ? styles.pricePinActive : null]}
+      >
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.pricePinText,
+            isSelected ? styles.pricePinTextActive : null,
+          ]}
+        >
+          {pinLabel}
+        </Text>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function AnimatedMapPreviewCard({
+  listing,
+  universitySiglas,
+  isFavorite,
+  onPress,
+  onToggleFavorite,
+}: {
+  listing: ListingItem;
+  universitySiglas: string;
+  isFavorite: boolean;
+  onPress: () => void;
+  onToggleFavorite: () => void;
+}) {
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(12));
+  const [pressScale] = useState(() => new Animated.Value(1));
+
+  useEffect(() => {
+    opacity.setValue(0);
+    translateY.setValue(12);
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 210,
+        useNativeDriver: false,
+      }),
+      Animated.spring(translateY, {
+        toValue: 0,
+        friction: 8,
+        tension: 130,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [listing.id, opacity, translateY]);
+
+  const animatePress = (toValue: number) => {
+    Animated.spring(pressScale, {
+      toValue,
+      friction: 7,
+      tension: 180,
+      useNativeDriver: false,
+    }).start();
+  };
+
+  return (
+    <Animated.View
+      style={{
+        opacity,
+        transform: [{ translateY }, { scale: pressScale }],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        onPress={onPress}
+        onPressIn={() => animatePress(0.97)}
+        onPressOut={() => animatePress(1)}
+        style={styles.mapPreviewCard}
+      >
+        <Image
+          source={getListingImageSource(listing.photo)}
+          style={styles.mapPreviewImg}
+          resizeMode="cover"
+        />
+        <View style={styles.mapPreviewBody}>
+          <View style={styles.mapPreviewTop}>
+            <Text style={styles.mapPreviewPrice}>{money(listing.price)}/mes</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Guardar en favoritos"
+              style={styles.mapFavHitbox}
+              onPress={onToggleFavorite}
+            >
+              <Icon
+                name="heart"
+                size={18}
+                color={isFavorite ? colors.coralDark : colors.slate500}
+                filled={isFavorite}
+              />
+            </Pressable>
+          </View>
+          <Text style={styles.mapPreviewTitle} numberOfLines={1}>
+            {listing.name}
+          </Text>
+          <Text style={styles.mapPreviewMeta} numberOfLines={1}>
+            {kmText(listing.km)} de {universitySiglas} · {listing.distance} ·{" "}
+            {listing.gender}
+          </Text>
+          <Text style={styles.mapPreviewCta}>Ver detalle completo →</Text>
+        </View>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function StaggeredListingCard({
+  index,
+  children,
+}: {
+  index: number;
+  children: React.ReactNode;
+}) {
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(10));
+  const [pressScale] = useState(() => new Animated.Value(1));
+
+  useEffect(() => {
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 210,
+        delay: Math.min(index, 6) * 40,
+        useNativeDriver: false,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 210,
+        delay: Math.min(index, 6) * 40,
+        useNativeDriver: false,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [index, opacity, translateY]);
+
+  const animatePress = (toValue: number) => {
+    Animated.spring(pressScale, {
+      toValue,
+      friction: 7,
+      tension: 180,
+      useNativeDriver: false,
+    }).start();
+  };
+
+  return (
+    <Animated.View
+      onTouchStart={() => animatePress(0.97)}
+      onTouchEnd={() => animatePress(1)}
+      onTouchCancel={() => animatePress(1)}
+      style={{
+        opacity,
+        transform: [{ translateY }, { scale: pressScale }],
+      }}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route }) => {
   const {
     status,
@@ -508,6 +765,46 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
   const [aiResults, setAiResults] = useState<ListingItem[] | null>(null);
   const [aiIsPartialFallback, setAiIsPartialFallback] = useState(false);
   const [aiLastFilters, setAiLastFilters] = useState<FiltrosIaAplicadosResponse | null>(null);
+
+  const [aiPulseAnim] = useState(() => new Animated.Value(1));
+  const [viewModeAnim] = useState(() => new Animated.Value(1));
+
+  useEffect(() => {
+    if (!aiLoading) {
+      aiPulseAnim.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(aiPulseAnim, {
+          toValue: 0.62,
+          duration: 520,
+          useNativeDriver: false,
+        }),
+        Animated.timing(aiPulseAnim, {
+          toValue: 1,
+          duration: 520,
+          useNativeDriver: false,
+        }),
+      ])
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      aiPulseAnim.setValue(1);
+    };
+  }, [aiLoading, aiPulseAnim]);
+
+  useEffect(() => {
+    viewModeAnim.setValue(0.65);
+    const anim = Animated.timing(viewModeAnim, {
+      toValue: 1,
+      duration: 200,
+      useNativeDriver: false,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [viewMode, viewModeAnim]);
 
   const clearAiSearch = useCallback(() => {
     setAiQuery("");
@@ -2164,10 +2461,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             const aiActive =
               aiInputFocused || aiQuery.trim().length > 0 || aiResults !== null;
             return (
-              <View
+              <Animated.View
                 style={[
                   styles.aiSearchCard,
                   aiActive ? styles.aiSearchCardActive : null,
+                  { opacity: aiPulseAnim },
                 ]}
               >
                 <View style={styles.aiSearchHeader}>
@@ -2233,7 +2531,11 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     accessibilityLabel="Buscar con IA"
                     disabled={aiLoading}
                     onPress={() => void handleAiSearch()}
-                    style={[styles.aiSearchBtn, aiLoading ? { opacity: 0.65 } : null]}
+                    style={({ pressed }) => [
+                      styles.aiSearchBtn,
+                      aiLoading ? { opacity: 0.65 } : null,
+                      pressed && !aiLoading ? styles.pressScaleDown : null,
+                    ]}
                   >
                     {aiLoading ? (
                       <ActivityIndicator size="small" color={colors.white} />
@@ -2302,7 +2604,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     </Note>
                   </View>
                 ) : null}
-              </View>
+              </Animated.View>
             );
           })()}
 
@@ -2312,9 +2614,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setViewMode("mapa")}
-                style={[
+                style={({ pressed }) => [
                   styles.segmentBtn,
                   viewMode === "mapa" ? styles.segmentBtnActive : null,
+                  pressed ? styles.pressScaleDown : null,
                 ]}
               >
                 <Icon
@@ -2335,9 +2638,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setViewMode("lista")}
-                style={[
+                style={({ pressed }) => [
                   styles.segmentBtn,
                   viewMode === "lista" ? styles.segmentBtnActive : null,
+                  pressed ? styles.pressScaleDown : null,
                 ]}
               >
                 <Icon
@@ -2359,11 +2663,12 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             <Pressable
               accessibilityRole="button"
               onPress={() => setFiltersOpen((prev) => !prev)}
-              style={[
+              style={({ pressed }) => [
                 styles.filterToggleBtn,
                 activeFilterCount > 0 || filtersOpen
                   ? styles.filterToggleBtnActive
                   : null,
+                pressed ? styles.pressScaleDown : null,
               ]}
             >
               <Icon
@@ -2542,68 +2847,17 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               </Button>
             </View>
           ) : viewMode === "mapa" ? (
-            <View>
+            <Animated.View style={{ opacity: viewModeAnim }}>
               <View>
                 <CampusMap
                   university={activeUniversity.nombre}
                   height={316}
                   onMapInteract={collapseUniversityDropdown}
                   centerCoord={activeUniCoord}
-                  universityMarkers={universities
-                    .filter((u) => u.activa)
-                    .map((u) => ({
-                      id: u.id,
-                      siglas: u.siglas,
-                      nombre: u.nombre,
-                      latitud: u.latitud,
-                      longitud: u.longitud,
-                      selected: u.id === activeUniversity.id,
-                    }))}
-                  onSelectUniversityMarker={(marker) => {
-                    const found = universities.find((u) => u.id === marker.id);
-                    if (found) {
-                      handleSelectUni(found);
-                    }
-                  }}
                 >
-                  {(resolvedAiResults !== null
-                    ? resolvedAiResults
-                        .filter(
-                          (item) =>
-                            item.latitud !== undefined && item.longitud !== undefined
-                        )
-                        .map((item) => ({
-                          id: item.id,
-                          price: item.price,
-                          latitud: item.latitud!,
-                          longitud: item.longitud!,
-                          distanceKm: calculateDistanceKm(
-                            item.latitud!,
-                            item.longitud!,
-                            activeUniCoord.latitud,
-                            activeUniCoord.longitud
-                          ),
-                        }))
-                    : mapPins.length > 0
-                      ? mapPins
-                          .filter(
-                            (pin) =>
-                              activeFilterCount === 0 ||
-                              filteredListings.some((item) => item.id === pin.id)
-                          )
-                          .map((pin) => ({
-                            id: pin.id,
-                            price: pin.precioMensualMxn,
-                            latitud: pin.latitud,
-                            longitud: pin.longitud,
-                            distanceKm: calculateDistanceKm(
-                              pin.latitud,
-                              pin.longitud,
-                              activeUniCoord.latitud,
-                              activeUniCoord.longitud
-                            ),
-                          }))
-                      : filteredListings
+                  {computePinCollisionOffsets(
+                    resolvedAiResults !== null
+                      ? resolvedAiResults
                           .filter(
                             (item) =>
                               item.latitud !== undefined && item.longitud !== undefined
@@ -2620,6 +2874,43 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                               activeUniCoord.longitud
                             ),
                           }))
+                      : mapPins.length > 0
+                        ? mapPins
+                            .filter(
+                              (pin) =>
+                                activeFilterCount === 0 ||
+                                filteredListings.some((item) => item.id === pin.id)
+                            )
+                            .map((pin) => ({
+                              id: pin.id,
+                              price: pin.precioMensualMxn,
+                              latitud: pin.latitud,
+                              longitud: pin.longitud,
+                              distanceKm: calculateDistanceKm(
+                                pin.latitud,
+                                pin.longitud,
+                                activeUniCoord.latitud,
+                                activeUniCoord.longitud
+                              ),
+                            }))
+                        : filteredListings
+                            .filter(
+                              (item) =>
+                                item.latitud !== undefined && item.longitud !== undefined
+                            )
+                            .map((item) => ({
+                              id: item.id,
+                              price: item.price,
+                              latitud: item.latitud!,
+                              longitud: item.longitud!,
+                              distanceKm: calculateDistanceKm(
+                                item.latitud!,
+                                item.longitud!,
+                                activeUniCoord.latitud,
+                                activeUniCoord.longitud
+                              ),
+                            })),
+                    activeUniCoord
                   ).map((item, idx) => {
                     const isSelected = selectedPinListing?.id === item.id;
                     const distLabel = formatCompactPinDistance(item.distanceKm);
@@ -2633,25 +2924,13 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                         longitud={item.longitud}
                         style={isSelected ? { zIndex: 20 } : undefined}
                       >
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`Alojamiento ${pinLabel}`}
+                        <AnimatedMapPin
+                          isSelected={isSelected}
+                          offsetX={item.offsetX}
+                          offsetY={item.offsetY}
+                          pinLabel={pinLabel}
                           onPress={() => void handleSelectPin(item.id, idx)}
-                          style={[
-                            styles.pricePin,
-                            isSelected ? styles.pricePinActive : null,
-                          ]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              styles.pricePinText,
-                              isSelected ? styles.pricePinTextActive : null,
-                            ]}
-                          >
-                            {pinLabel}
-                          </Text>
-                        </Pressable>
+                        />
                       </CampusMapGeoPin>
                     );
                   })}
@@ -2698,9 +2977,10 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => setShowMyLocation((prev) => !prev)}
-                  style={[
+                  style={({ pressed }) => [
                     styles.locChip,
                     showMyLocation ? styles.locChipActive : null,
+                    pressed ? styles.pressScaleDown : null,
                   ]}
                 >
                   <Icon
@@ -2738,63 +3018,30 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
               ) : null}
 
               {selectedPinListing ? (
-                <Pressable
-                  accessibilityRole="button"
+                <AnimatedMapPreviewCard
+                  listing={selectedPinListing}
+                  universitySiglas={activeUniversity.siglas}
+                  isFavorite={favoriteIds.includes(selectedPinListing.id)}
                   onPress={() => handleOpenListing(selectedPinListing.id)}
-                  style={styles.mapPreviewCard}
-                >
-                  <Image
-                    source={getListingImageSource(selectedPinListing.photo)}
-                    style={styles.mapPreviewImg}
-                    resizeMode="cover"
-                  />
-                  <View style={styles.mapPreviewBody}>
-                    <View style={styles.mapPreviewTop}>
-                      <Text style={styles.mapPreviewPrice}>
-                        {money(selectedPinListing.price)}/mes
-                      </Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Guardar en favoritos"
-                        style={styles.mapFavHitbox}
-                        onPress={() => void handleToggleFavoriteAction(selectedPinListing.id)}
-                      >
-                        <Icon
-                          name="heart"
-                          size={18}
-                          color={
-                            favoriteIds.includes(selectedPinListing.id)
-                              ? colors.coralDark
-                              : colors.slate500
-                          }
-                          filled={favoriteIds.includes(selectedPinListing.id)}
-                        />
-                      </Pressable>
-                    </View>
-                    <Text style={styles.mapPreviewTitle} numberOfLines={1}>
-                      {selectedPinListing.name}
-                    </Text>
-                    <Text style={styles.mapPreviewMeta} numberOfLines={1}>
-                      {kmText(selectedPinListing.km)} de {activeUniversity.siglas} ·{" "}
-                      {selectedPinListing.distance} · {selectedPinListing.gender}
-                    </Text>
-                    <Text style={styles.mapPreviewCta}>Ver detalle completo →</Text>
-                  </View>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : (
-            <View>
-              {(resolvedAiResults ?? filteredListings).map((item) => (
-                <ListingCard
-                  key={item.id}
-                  item={item}
-                  isFavorite={favoriteIds.includes(item.id)}
-                  onToggleFavorite={() => handleToggleFavoriteAction(item.id)}
-                  onPress={() => handleOpenListing(item.id)}
+                  onToggleFavorite={() =>
+                    void handleToggleFavoriteAction(selectedPinListing.id)
+                  }
                 />
+              ) : null}
+            </Animated.View>
+          ) : (
+            <Animated.View style={{ opacity: viewModeAnim }}>
+              {(resolvedAiResults ?? filteredListings).map((item, idx) => (
+                <StaggeredListingCard key={item.id} index={idx}>
+                  <ListingCard
+                    item={item}
+                    isFavorite={favoriteIds.includes(item.id)}
+                    onToggleFavorite={() => handleToggleFavoriteAction(item.id)}
+                    onPress={() => handleOpenListing(item.id)}
+                  />
+                </StaggeredListingCard>
               ))}
-            </View>
+            </Animated.View>
           )}
         </ScrollView>
       ) : null}
@@ -5095,6 +5342,9 @@ const styles = StyleSheet.create({
   },
   pricePinTextActive: {
     color: colors.white,
+  },
+  pressScaleDown: {
+    transform: [{ scale: 0.97 }],
   },
   myLocDotWrap: {
     position: "absolute",
