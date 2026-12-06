@@ -1,9 +1,19 @@
-import React, { useEffect, useRef, useState, type ReactNode } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ActivityIndicator,
   Animated,
   Image,
+  type LayoutChangeEvent,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -13,7 +23,20 @@ import {
 } from "react-native";
 import Svg, { Circle, G, Path, Rect, Text as SvgText } from "react-native-svg";
 import { colors } from "../theme/tokens";
+import {
+  calculateDistanceKm,
+  DEFAULT_CAMPUS_TILE_ZOOM,
+  DEFAULT_UTTT_COORD,
+  DEFAULT_VIEWPORT_HEIGHT,
+  DEFAULT_VIEWPORT_WIDTH,
+  getCenteredTileGridLayout,
+  latLngToTileXY,
+  projectLatLngToMap,
+  unprojectViewportTapToLatLng,
+} from "../utils/geoMap";
 import logoWide from "../assets/unihome-logo-wide.png";
+
+export { latLngToTileXY };
 
 export type Role = "student" | "landlord" | "pending" | "admin";
 
@@ -809,24 +832,79 @@ export interface MapUniversityMarker {
   selected?: boolean;
 }
 
-export function latLngToTileXY(
-  lat: number,
-  lng: number,
-  zoomLevel = 15
-): { x: number; y: number } {
-  const n = Math.pow(2, zoomLevel);
-  const x = Math.floor(((lng + 180) / 360) * n);
-  const latRad = (lat * Math.PI) / 180;
-  const y = Math.floor(
-    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
+export interface CampusMapTapEvent {
+  latitud: number;
+  longitud: number;
+  leftPercent: number;
+  topPercent: number;
+  kmFromCampus: number;
+}
+
+interface CampusMapProjectionContextValue {
+  centerLat: number;
+  centerLng: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  tileZoom: number;
+}
+
+const CampusMapProjectionContext = createContext<CampusMapProjectionContextValue>({
+  centerLat: DEFAULT_UTTT_COORD.latitud,
+  centerLng: DEFAULT_UTTT_COORD.longitud,
+  viewportWidth: DEFAULT_VIEWPORT_WIDTH,
+  viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
+  tileZoom: DEFAULT_CAMPUS_TILE_ZOOM,
+});
+
+/**
+ * Posiciona cualquier elemento hijo en su coordenada geográfica real (Web Mercator)
+ * dentro de `CampusMap`, sin usar posiciones fijas ni inventadas.
+ */
+export function CampusMapGeoPin({
+  latitud,
+  longitud,
+  style,
+  children,
+}: {
+  latitud: number;
+  longitud: number;
+  style?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  const ctx = useContext(CampusMapProjectionContext);
+  const projected = projectLatLngToMap(
+    { latitud, longitud },
+    { latitud: ctx.centerLat, longitud: ctx.centerLng },
+    {
+      viewportWidth: ctx.viewportWidth,
+      viewportHeight: ctx.viewportHeight,
+      tileZoom: ctx.tileZoom,
+    }
   );
-  return { x, y };
+  if (!projected.isWithinTileGrid) {
+    return null;
+  }
+  return (
+    <View
+      pointerEvents="box-none"
+      style={[
+        styles.geoPinAnchor,
+        {
+          left: `${projected.leftPercent}%`,
+          top: `${projected.topPercent}%`,
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
 }
 
 /**
- * Mapa cartográfico interactivo del campus con mosaicos reales de calles (OpenStreetMap),
- * soporte de pellizcar con dos dedos (Pinch-to-Zoom), arrastrar (pan), controles (+ / -),
- * centrado animado (`animateToRegion`) y marcadores de universidades + alojamientos.
+ * Mapa cartográfico interactivo del campus con mosaicos reales de calles (Esri World Street Map),
+ * proyección Web Mercator exacta con ajuste sub-píxel, pellizcar con dos dedos (Pinch-to-Zoom),
+ * arrastrar (pan), controles (+ / -) y marcadores geográficos reales de universidades y alojamientos.
  */
 export function CampusMap({
   university,
@@ -835,6 +913,8 @@ export function CampusMap({
   universityMarkers = [],
   onSelectUniversityMarker,
   centerCoord,
+  tileZoom = DEFAULT_CAMPUS_TILE_ZOOM,
+  onTapCoordinate,
   height = 280,
   children,
 }: {
@@ -844,30 +924,57 @@ export function CampusMap({
   universityMarkers?: MapUniversityMarker[];
   onSelectUniversityMarker?: (marker: MapUniversityMarker) => void;
   centerCoord?: { latitud: number; longitud: number };
+  tileZoom?: number;
+  onTapCoordinate?: (event: CampusMapTapEvent) => void;
   height?: number;
   children?: ReactNode;
 }) {
   const shortUni = university.split(" · ")[0] || university;
-  const [zoom, setZoom] = useState(1);
+  const effectiveLat = centerCoord?.latitud ?? DEFAULT_UTTT_COORD.latitud;
+  const effectiveLng = centerCoord?.longitud ?? DEFAULT_UTTT_COORD.longitud;
+  const campusKey = `${university}|${effectiveLat}|${effectiveLng}`;
+  const [zoomState, setZoomState] = useState({ key: campusKey, value: 1 });
+  const zoom = zoomState.key === campusKey ? zoomState.value : 1;
+  const [viewportSize, setViewportSize] = useState({
+    width: DEFAULT_VIEWPORT_WIDTH,
+    height,
+  });
   const [pan] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
   const [scaleAnim] = useState(() => new Animated.Value(1));
   const lastOffset = useRef({ x: 0, y: 0 });
   const dragStart = useRef({ x: 0, y: 0 });
+  const localTapStart = useRef({ x: 0, y: 0 });
+  const movedDuringTouch = useRef(false);
   const zoomRef = useRef(1);
   const pinchStartDist = useRef(0);
   const pinchStartZoom = useRef(1);
   const isPinching = useRef(false);
 
-  const effectiveLat = centerCoord?.latitud ?? 20.056;
-  const effectiveLng = centerCoord?.longitud ?? -99.342;
-  const tileZ = 15;
-  const centerTile = latLngToTileXY(effectiveLat, effectiveLng, tileZ);
+  const tileLayout = useMemo(
+    () =>
+      getCenteredTileGridLayout(
+        { latitud: effectiveLat, longitud: effectiveLng },
+        tileZoom
+      ),
+    [effectiveLat, effectiveLng, tileZoom]
+  );
   const tileOffsets = [-1, 0, 1];
+
+  const handleRootLayout = (e: LayoutChangeEvent) => {
+    const { width: w, height: h } = e.nativeEvent.layout;
+    if (w > 0 && h > 0) {
+      setViewportSize((prev) =>
+        Math.abs(prev.width - w) < 0.5 && Math.abs(prev.height - h) < 0.5
+          ? prev
+          : { width: w, height: h }
+      );
+    }
+  };
 
   const animateToCenter = (nextZoom = 1.15) => {
     lastOffset.current = { x: 0, y: 0 };
     zoomRef.current = nextZoom;
-    setZoom(nextZoom);
+    setZoomState({ key: campusKey, value: nextZoom });
     Animated.parallel([
       Animated.spring(pan, {
         toValue: { x: 0, y: 0 },
@@ -901,15 +1008,16 @@ export function CampusMap({
 
   const changeZoom = (delta: number) => {
     onMapInteract?.();
-    setZoom((prev) => {
-      const next = Number(Math.max(0.85, Math.min(2.6, prev + delta)).toFixed(2));
+    setZoomState((prev) => {
+      const base = prev.key === campusKey ? prev.value : 1;
+      const next = Number(Math.max(0.65, Math.min(2.6, base + delta)).toFixed(2));
       zoomRef.current = next;
       Animated.spring(scaleAnim, {
         toValue: next,
         useNativeDriver: true,
         friction: 7,
       }).start();
-      return next;
+      return { key: campusKey, value: next };
     });
   };
 
@@ -925,17 +1033,22 @@ export function CampusMap({
   const handleTouchStart = (
     pageX: number,
     pageY: number,
+    locationX: number,
+    locationY: number,
     touches?: readonly { pageX: number; pageY: number }[]
   ) => {
     onMapInteract?.();
     if (touches && touches.length >= 2) {
       isPinching.current = true;
+      movedDuringTouch.current = true;
       pinchStartDist.current = Math.max(10, getTouchDistance(touches));
       pinchStartZoom.current = zoomRef.current;
       return;
     }
     isPinching.current = false;
+    movedDuringTouch.current = false;
     dragStart.current = { x: pageX, y: pageY };
+    localTapStart.current = { x: locationX, y: locationY };
   };
 
   const handleTouchMove = (
@@ -951,12 +1064,13 @@ export function CampusMap({
       }
       const ratio = dist / pinchStartDist.current;
       const nextZoom = Number(
-        Math.max(0.85, Math.min(2.6, pinchStartZoom.current * ratio)).toFixed(2)
+        Math.max(0.65, Math.min(2.6, pinchStartZoom.current * ratio)).toFixed(2)
       );
       isPinching.current = true;
+      movedDuringTouch.current = true;
       zoomRef.current = nextZoom;
       scaleAnim.setValue(nextZoom);
-      setZoom(nextZoom);
+      setZoomState({ key: campusKey, value: nextZoom });
       return;
     }
 
@@ -966,11 +1080,12 @@ export function CampusMap({
 
     const dx = pageX - dragStart.current.x;
     const dy = pageY - dragStart.current.y;
-    if (Math.abs(dx) < 3 && Math.abs(dy) < 3) {
+    if (Math.abs(dx) < 5 && Math.abs(dy) < 5) {
       return;
     }
-    const clampedX = Math.max(-150, Math.min(150, lastOffset.current.x + dx));
-    const clampedY = Math.max(-120, Math.min(120, lastOffset.current.y + dy));
+    movedDuringTouch.current = true;
+    const clampedX = Math.max(-220, Math.min(220, lastOffset.current.x + dx));
+    const clampedY = Math.max(-180, Math.min(180, lastOffset.current.y + dy));
     pan.setValue({ x: clampedX, y: clampedY });
   };
 
@@ -989,9 +1104,40 @@ export function CampusMap({
     }
     const dx = pageX - dragStart.current.x;
     const dy = pageY - dragStart.current.y;
+    if (!movedDuringTouch.current && Math.abs(dx) < 6 && Math.abs(dy) < 6) {
+      if (onTapCoordinate) {
+        const unprojected = unprojectViewportTapToLatLng(
+          localTapStart.current.x,
+          localTapStart.current.y,
+          { latitud: effectiveLat, longitud: effectiveLng },
+          {
+            viewportWidth: viewportSize.width,
+            viewportHeight: viewportSize.height,
+            tileZoom,
+            viewZoom: zoomRef.current,
+            panX: lastOffset.current.x,
+            panY: lastOffset.current.y,
+          }
+        );
+        const kmFromCampus = calculateDistanceKm(
+          effectiveLat,
+          effectiveLng,
+          unprojected.coord.latitud,
+          unprojected.coord.longitud
+        );
+        onTapCoordinate({
+          latitud: unprojected.coord.latitud,
+          longitud: unprojected.coord.longitud,
+          leftPercent: unprojected.leftPercent,
+          topPercent: unprojected.topPercent,
+          kmFromCampus,
+        });
+      }
+      return;
+    }
     lastOffset.current = {
-      x: Math.max(-150, Math.min(150, lastOffset.current.x + dx)),
-      y: Math.max(-120, Math.min(120, lastOffset.current.y + dy)),
+      x: Math.max(-220, Math.min(220, lastOffset.current.x + dx)),
+      y: Math.max(-180, Math.min(180, lastOffset.current.y + dy)),
     };
   };
 
@@ -1014,192 +1160,276 @@ export function CampusMap({
     [255, 210],
   ];
 
-  const markerSlots: [number, number][] = [
-    [10, 16],
-    [76, 16],
-    [10, 74],
-    [74, 74],
-  ];
+  const projectedUniversities = useMemo(() => {
+    return universityMarkers
+      .filter((u) => !u.selected)
+      .map((uni) => {
+        const projected = projectLatLngToMap(
+          { latitud: uni.latitud, longitud: uni.longitud },
+          { latitud: effectiveLat, longitud: effectiveLng },
+          {
+            viewportWidth: viewportSize.width,
+            viewportHeight: viewportSize.height,
+            tileZoom,
+          }
+        );
+        const distanceKm = calculateDistanceKm(
+          effectiveLat,
+          effectiveLng,
+          uni.latitud,
+          uni.longitud
+        );
+        return {
+          uni,
+          projected,
+          distanceKm,
+        };
+      })
+      .sort((a, b) => a.distanceKm - b.distanceKm);
+  }, [
+    effectiveLat,
+    effectiveLng,
+    tileZoom,
+    universityMarkers,
+    viewportSize.height,
+    viewportSize.width,
+  ]);
+
+  const inGridUniversities = projectedUniversities.filter(
+    (item) => item.projected.isWithinTileGrid
+  );
+  const offGridUniversities = projectedUniversities.filter(
+    (item) => !item.projected.isWithinTileGrid
+  );
+
+  const projectionCtxValue = useMemo<CampusMapProjectionContextValue>(
+    () => ({
+      centerLat: effectiveLat,
+      centerLng: effectiveLng,
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      tileZoom,
+    }),
+    [effectiveLat, effectiveLng, tileZoom, viewportSize.height, viewportSize.width]
+  );
 
   return (
-    <View
-      style={[styles.campusMapRoot, { height }]}
-      onTouchStart={(e) =>
-        handleTouchStart(
-          e.nativeEvent.pageX,
-          e.nativeEvent.pageY,
-          e.nativeEvent.touches
-        )
-      }
-      onTouchMove={(e) =>
-        handleTouchMove(
-          e.nativeEvent.pageX,
-          e.nativeEvent.pageY,
-          e.nativeEvent.touches
-        )
-      }
-      onTouchEnd={(e) =>
-        handleTouchEnd(
-          e.nativeEvent.pageX,
-          e.nativeEvent.pageY,
-          e.nativeEvent.touches
-        )
-      }
-    >
-      <Animated.View
-        style={[
-          StyleSheet.absoluteFill,
-          {
-            transform: [
-              { translateX: pan.x },
-              { translateY: pan.y },
-              { scale: scaleAnim },
-            ],
-          },
-        ]}
+    <CampusMapProjectionContext.Provider value={projectionCtxValue}>
+      <View
+        style={[styles.campusMapRoot, { height }]}
+        onLayout={handleRootLayout}
+        onTouchStart={(e) =>
+          handleTouchStart(
+            e.nativeEvent.pageX,
+            e.nativeEvent.pageY,
+            e.nativeEvent.locationX,
+            e.nativeEvent.locationY,
+            e.nativeEvent.touches
+          )
+        }
+        onTouchMove={(e) =>
+          handleTouchMove(
+            e.nativeEvent.pageX,
+            e.nativeEvent.pageY,
+            e.nativeEvent.touches
+          )
+        }
+        onTouchEnd={(e) =>
+          handleTouchEnd(
+            e.nativeEvent.pageX,
+            e.nativeEvent.pageY,
+            e.nativeEvent.touches
+          )
+        }
       >
-        <Svg
-          viewBox="0 0 340 280"
-          preserveAspectRatio="xMidYMid slice"
-          style={StyleSheet.absoluteFill}
-          accessibilityLabel={`Mapa interactivo de ${university}`}
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              transform: [
+                { translateX: pan.x },
+                { translateY: pan.y },
+                { scale: scaleAnim },
+              ],
+            },
+          ]}
         >
-          <Rect width="340" height="280" fill="#edf2eb" />
-          <G>
-            {blockPositions.map(([x, y]) => (
-              <G key={`${x}-${y}`}>
-                <Rect x={x + 7} y={y + 7} width="70" height="54" rx="7" fill="#dfe7df" />
-                <Rect x={x + 11} y={y + 11} width="26" height="22" rx="3" fill="#e9ede7" />
-                <Rect x={x + 44} y={y + 11} width="27" height="42" rx="3" fill="#e9ede7" />
-              </G>
-            ))}
-          </G>
-          <Path d="M-15 235 355 54" stroke="#c9ddd6" strokeWidth="43" fill="none" />
-          <Path d="M-15 235 355 54" stroke="#ffffff" strokeWidth="25" fill="none" />
-          <Path d="M110 -10 160 290" stroke="#ffffff" strokeWidth="18" fill="none" />
-          <Path d="M-5 82h350M-5 216h350" stroke="#ffffff" strokeWidth="12" fill="none" />
-          <Rect x="178" y="105" width="99" height="83" rx="12" fill="#bad7cd" />
-          <Rect x="197" y="121" width="62" height="50" rx="4" fill="#70b0a6" />
-          <SvgText x="24" y="78" fill="#61746b" fontSize="9" fontWeight="600">
-            Av. Universidad
-          </SvgText>
-          <SvgText x="177" y="233" fill="#61746b" fontSize="9" fontWeight="600">
-            Col. Universidad
-          </SvgText>
-        </Svg>
+          <Svg
+            viewBox="0 0 340 280"
+            preserveAspectRatio="xMidYMid slice"
+            style={StyleSheet.absoluteFill}
+            accessibilityLabel={`Mapa interactivo de ${university}`}
+          >
+            <Rect width="340" height="280" fill="#edf2eb" />
+            <G>
+              {blockPositions.map(([x, y]) => (
+                <G key={`${x}-${y}`}>
+                  <Rect x={x + 7} y={y + 7} width="70" height="54" rx="7" fill="#dfe7df" />
+                  <Rect x={x + 11} y={y + 11} width="26" height="22" rx="3" fill="#e9ede7" />
+                  <Rect x={x + 44} y={y + 11} width="27" height="42" rx="3" fill="#e9ede7" />
+                </G>
+              ))}
+            </G>
+            <Path d="M-15 235 355 54" stroke="#c9ddd6" strokeWidth="43" fill="none" />
+            <Path d="M-15 235 355 54" stroke="#ffffff" strokeWidth="25" fill="none" />
+            <Path d="M110 -10 160 290" stroke="#ffffff" strokeWidth="18" fill="none" />
+            <Path d="M-5 82h350M-5 216h350" stroke="#ffffff" strokeWidth="12" fill="none" />
+            <SvgText x="24" y="78" fill="#61746b" fontSize="9" fontWeight="600">
+              {shortUni}
+            </SvgText>
+          </Svg>
 
-        {/* Mosaicos cartográficos reales de calles (Esri World Street Map 3x3 sin clave ni marca de agua) */}
-        <View pointerEvents="none" style={styles.osmTileGridWrap}>
-          {tileOffsets.map((dy) => (
-            <View key={`row-${dy}`} style={styles.osmTileRow}>
-              {tileOffsets.map((dx) => {
-                const tx = centerTile.x + dx;
-                const ty = centerTile.y + dy;
-                return (
-                  <Image
-                    key={`tile-${tileZ}-${tx}-${ty}`}
-                    source={{
-                      uri: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${tileZ}/${ty}/${tx}`,
-                    }}
-                    style={styles.osmTileImg}
-                    resizeMode="cover"
-                  />
-                );
-              })}
+          {/* Mosaicos cartográficos reales de calles (Esri World Street Map 3×3 con ajuste sub-píxel Web Mercator) */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.osmTileGridWrap,
+              {
+                marginLeft: tileLayout.gridMarginLeft,
+                marginTop: tileLayout.gridMarginTop,
+              },
+            ]}
+          >
+            {tileOffsets.map((dy) => (
+              <View key={`row-${dy}`} style={styles.osmTileRow}>
+                {tileOffsets.map((dx) => {
+                  const tx = tileLayout.centerTileX + dx;
+                  const ty = tileLayout.centerTileY + dy;
+                  return (
+                    <Image
+                      key={`tile-${tileLayout.tileZoom}-${tx}-${ty}`}
+                      source={{
+                        uri: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${tileLayout.tileZoom}/${ty}/${tx}`,
+                      }}
+                      style={styles.osmTileImg}
+                      resizeMode="cover"
+                    />
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+
+          {/* Pin principal de la Universidad activa en su coordenada geográfica exacta (50%, 50%) */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Campus ${shortUni}`}
+            onPress={() => {
+              onMapInteract?.();
+              animateToCenter(1.2);
+              onSelectCampus?.();
+            }}
+            style={styles.campusPinWrap}
+          >
+            <View style={styles.campusLabelPill}>
+              <Text numberOfLines={1} style={styles.campusLabelText}>
+                {shortUni}
+              </Text>
             </View>
+            <View style={styles.campusPinBadge}>
+              <Icon name="graduation" size={20} color="#ffffff" />
+            </View>
+          </Pressable>
+
+          {/* Universidades cercanas que caen dentro de la cuadrícula geográfica 3×3 */}
+          {inGridUniversities.map(({ uni, projected }) => (
+            <Pressable
+              key={uni.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Seleccionar campus ${uni.siglas}`}
+              onPress={() => {
+                onMapInteract?.();
+                animateToCenter(1.15);
+                onSelectUniversityMarker?.(uni);
+              }}
+              style={[
+                styles.secondaryUniMarker,
+                {
+                  left: `${projected.leftPercent}%`,
+                  top: `${projected.topPercent}%`,
+                },
+              ]}
+            >
+              <Icon name="school" size={12} color={colors.coralDark} />
+              <Text numberOfLines={1} style={styles.secondaryUniMarkerText}>
+                {uni.siglas}
+              </Text>
+            </Pressable>
           ))}
+
+          {children}
+        </Animated.View>
+
+        {/* Selector discreto para campus fuera del área geográfica visible (con distancia real Haversine) */}
+        {offGridUniversities.length > 0 && onSelectUniversityMarker ? (
+          <View style={styles.offGridUniBar}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.offGridUniScroll}
+            >
+              {offGridUniversities.map(({ uni, distanceKm }) => (
+                <Pressable
+                  key={uni.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Cambiar a ${uni.siglas} a ${distanceKm.toFixed(1)} km`}
+                  onPress={() => {
+                    onMapInteract?.();
+                    onSelectUniversityMarker(uni);
+                  }}
+                  style={styles.offGridUniChip}
+                >
+                  <Icon name="school" size={11} color={colors.coralDark} />
+                  <Text numberOfLines={1} style={styles.offGridUniChipText}>
+                    {uni.siglas} ·{" "}
+                    {distanceKm >= 10
+                      ? `${Math.round(distanceKm)} km`
+                      : `${distanceKm.toFixed(1)} km`}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        {/* Controles flotantes de Zoom y Centrado tipo Google Maps */}
+        <View style={styles.mapZoomControls}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Acercar mapa"
+            onPress={() => changeZoom(0.25)}
+            style={styles.mapZoomBtn}
+          >
+            <Text style={styles.mapZoomBtnText}>+</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Alejar mapa"
+            onPress={() => changeZoom(-0.25)}
+            style={styles.mapZoomBtn}
+          >
+            <Text style={styles.mapZoomBtnText}>−</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Centrar en universidad"
+            onPress={() => {
+              onMapInteract?.();
+              animateToCenter(1);
+            }}
+            style={styles.mapZoomBtn}
+          >
+            <Icon name="compass" size={14} color={colors.ink} />
+          </Pressable>
         </View>
 
-        {/* Pin principal de la Universidad activa */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Campus ${shortUni}`}
-          onPress={() => {
-            onMapInteract?.();
-            animateToCenter(1.2);
-            onSelectCampus?.();
-          }}
-          style={styles.campusPinWrap}
-        >
-          <View style={styles.campusLabelPill}>
-            <Text numberOfLines={1} style={styles.campusLabelText}>
-              {shortUni}
-            </Text>
-          </View>
-          <View style={styles.campusPinBadge}>
-            <Icon name="graduation" size={20} color="#ffffff" />
-          </View>
-        </Pressable>
-
-        {/* Marcadores de otras universidades del catálogo */}
-        {universityMarkers
-          .filter((u) => !u.selected)
-          .slice(0, 4)
-          .map((uni, idx) => {
-            const slot = markerSlots[idx % markerSlots.length];
-            return (
-              <Pressable
-                key={uni.id}
-                accessibilityRole="button"
-                accessibilityLabel={`Seleccionar campus ${uni.siglas}`}
-                onPress={() => {
-                  onMapInteract?.();
-                  animateToCenter(1.15);
-                  onSelectUniversityMarker?.(uni);
-                }}
-                style={[
-                  styles.secondaryUniMarker,
-                  { left: `${slot[0]}%`, top: `${slot[1]}%` },
-                ]}
-              >
-                <Icon name="school" size={12} color={colors.coralDark} />
-                <Text numberOfLines={1} style={styles.secondaryUniMarkerText}>
-                  {uni.siglas}
-                </Text>
-              </Pressable>
-            );
-          })}
-
-        {children}
-      </Animated.View>
-
-      {/* Controles flotantes de Zoom y Centrado tipo Google Maps */}
-      <View style={styles.mapZoomControls}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Acercar mapa"
-          onPress={() => changeZoom(0.25)}
-          style={styles.mapZoomBtn}
-        >
-          <Text style={styles.mapZoomBtnText}>+</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Alejar mapa"
-          onPress={() => changeZoom(-0.25)}
-          style={styles.mapZoomBtn}
-        >
-          <Text style={styles.mapZoomBtnText}>−</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Centrar en universidad"
-          onPress={() => {
-            onMapInteract?.();
-            animateToCenter(1);
-          }}
-          style={styles.mapZoomBtn}
-        >
-          <Icon name="compass" size={14} color={colors.ink} />
-        </Pressable>
+        <View style={styles.mapInteractiveBadge}>
+          <Text style={styles.mapInteractiveBadgeText}>
+            Pellizca con 2 dedos o arrastra · {Math.round(zoom * 100)}%
+          </Text>
+        </View>
       </View>
-
-      <View style={styles.mapInteractiveBadge}>
-        <Text style={styles.mapInteractiveBadgeText}>
-          Pellizca con 2 dedos o arrastra · {Math.round(zoom * 100)}%
-        </Text>
-      </View>
-    </View>
+    </CampusMapProjectionContext.Provider>
   );
 }
 
@@ -1434,9 +1664,14 @@ const styles = StyleSheet.create({
   },
   campusPinWrap: {
     position: "absolute",
-    left: "47%",
-    top: "29%",
+    left: "50%",
+    top: "50%",
+    width: 150,
     alignItems: "center",
+    transform: [{ translateX: -75 }, { translateY: -50 }],
+  },
+  geoPinAnchor: {
+    position: "absolute",
   },
   campusLabelPill: {
     borderRadius: 10,
@@ -1484,11 +1719,41 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     elevation: 3,
     maxWidth: 110,
+    transform: [{ translateX: -40 }, { translateY: -14 }],
   },
   secondaryUniMarkerText: {
     fontSize: 10.5,
     fontWeight: "800",
     color: colors.coralDeep,
+  },
+  offGridUniBar: {
+    position: "absolute",
+    left: 10,
+    right: 54,
+    top: 10,
+  },
+  offGridUniScroll: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingRight: 4,
+  },
+  offGridUniChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: "rgba(255,255,255,0.94)",
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    elevation: 2,
+  },
+  offGridUniChipText: {
+    fontSize: 10.5,
+    fontWeight: "700",
+    color: colors.ink,
   },
   mapZoomControls: {
     position: "absolute",

@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import * as SecureStore from "expo-secure-store";
 import {
   DEFAULT_PHOTOS,
+  kmFromPin,
   type ListingItem,
   mapFavoritoResponseToListing,
   mapTarjetaResponseToListing,
@@ -9,8 +10,10 @@ import {
   mapUniversidadResumenToItem,
   REFERENCE_LISTINGS,
   REFERENCE_UNIVERSITIES,
+  resolveUniversityCoords,
   type ServiceItem,
   type UniversityCatalogItem,
+  unprojectMapToLatLng,
 } from "../data/listingsCatalog";
 import {
   ApiClientError,
@@ -206,6 +209,8 @@ export interface DraftPropertyState {
   universityName: string;
   km: number;
   pin: [number, number];
+  latitud?: number;
+  longitud?: number;
   zone: string;
   rules: string;
 }
@@ -320,6 +325,11 @@ interface AppDataContextValue {
   publishCompletedUnit: (unitId?: string) => ListingItem;
 }
 
+const initialPinCoord = unprojectMapToLatLng(
+  { leftPercent: 36, topPercent: 58 },
+  REFERENCE_UNIVERSITIES[0]
+);
+
 const initialDraftProperty: DraftPropertyState = {
   name: "",
   kind: "Departamento",
@@ -329,8 +339,10 @@ const initialDraftProperty: DraftPropertyState = {
   numeroUnidad: "",
   universityId: REFERENCE_UNIVERSITIES[0].id,
   universityName: REFERENCE_UNIVERSITIES[0].nombreYCampus,
-  km: 0.6,
-  pin: [30, 62],
+  km: kmFromPin([36, 58], REFERENCE_UNIVERSITIES[0]),
+  pin: [36, 58],
+  latitud: initialPinCoord.latitud,
+  longitud: initialPinCoord.longitud,
   zone: "Transporte a 2 calles; supermercado a 5 minutos; cobertura de internet en la zona.",
   rules: "No fumar en interiores. Silencio de 22:00 a 07:00.",
 };
@@ -371,6 +383,10 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [universities, setUniversities] = useState<UniversityCatalogItem[]>(
     REFERENCE_UNIVERSITIES
   );
+  const universitiesRef = useRef<UniversityCatalogItem[]>(REFERENCE_UNIVERSITIES);
+  useEffect(() => {
+    universitiesRef.current = universities;
+  }, [universities]);
   const [universitiesFromServer, setUniversitiesFromServer] = useState(false);
   const [isLoadingUniversities, setIsLoadingUniversities] = useState(false);
   const [totalAdminUniversitiesCount, setTotalAdminUniversitiesCount] = useState(0);
@@ -749,14 +765,26 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : [];
         if (availableItems.length > 0) {
           const availableIds = new Set(availableItems.map((i) => i.id));
+          const filteredPins = Array.isArray(pins)
+            ? pins.filter((p) => !items.some((i) => i.id === p.id) || availableIds.has(p.id))
+            : [];
+          const pinById = new Map(filteredPins.map((p) => [p.id, p]));
+          const matchedUni = cleanUniId
+            ? universitiesRef.current.find((u) => u.id === cleanUniId)
+            : universitiesRef.current[0];
+          const campusCoord = matchedUni
+            ? { latitud: matchedUni.latitud, longitud: matchedUni.longitud }
+            : null;
           setServerListings(
-            availableItems.map((item, idx) => mapTarjetaResponseToListing(item, idx))
+            availableItems.map((item, idx) => {
+              const pin = pinById.get(item.id);
+              const itemCoord = pin
+                ? { latitud: pin.latitud, longitud: pin.longitud }
+                : null;
+              return mapTarjetaResponseToListing(item, idx, itemCoord, campusCoord);
+            })
           );
-          setMapPins(
-            Array.isArray(pins)
-              ? pins.filter((p) => !items.some((i) => i.id === p.id) || availableIds.has(p.id))
-              : []
-          );
+          setMapPins(filteredPins);
           setTotalExplorationCount(
             availableItems.length === items.length
               ? (pagination.totalCount ?? availableItems.length)
@@ -1187,6 +1215,30 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         availableFrom: draftUnit.availableFrom,
         contract: draftUnit.contract,
         pin: draftProperty.pin,
+        latitud:
+          draftProperty.latitud ??
+          unprojectMapToLatLng(
+            {
+              leftPercent: draftProperty.pin[0],
+              topPercent: draftProperty.pin[1],
+            },
+            resolveUniversityCoords(
+              draftProperty.universityName,
+              draftProperty.universityId
+            )
+          ).latitud,
+        longitud:
+          draftProperty.longitud ??
+          unprojectMapToLatLng(
+            {
+              leftPercent: draftProperty.pin[0],
+              topPercent: draftProperty.pin[1],
+            },
+            resolveUniversityCoords(
+              draftProperty.universityName,
+              draftProperty.universityId
+            )
+          ).longitud,
         address: draftProperty.address,
         university: draftProperty.universityName,
         zone: draftProperty.zone,

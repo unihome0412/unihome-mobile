@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -19,6 +19,8 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
   Button,
   CampusMap,
+  CampusMapGeoPin,
+  type CampusMapTapEvent,
   Choice,
   Field,
   Icon,
@@ -29,13 +31,14 @@ import {
 } from "../components/ui";
 import { useAppData } from "../context/AppDataContext";
 import {
+  calculateDistanceKm,
   CANONICAL_FURNITURE_OPTIONS,
   DEFAULT_PHOTOS,
   getListingImageSource,
-  kmFromPin,
   kmText,
   type ListingPhoto,
   money,
+  resolveUniversityCoords,
   SAMPLE_ADDRESSES,
   toBanoEnum,
   toMobiliarioEnum,
@@ -46,6 +49,7 @@ import {
   toTipoUnidadEnum,
   travelText,
   UI_SERVICE_TO_ENUM,
+  unprojectMapToLatLng,
 } from "../data/listingsCatalog";
 import {
   ApiError,
@@ -600,16 +604,95 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
     (u) => u.activa && UUID_REGEX.test(u.id)
   );
 
+  const selectedUniCoord = useMemo(() => {
+    const found = universities.find((u) => u.id === draftProperty.universityId);
+    if (found) {
+      return { latitud: found.latitud, longitud: found.longitud };
+    }
+    return resolveUniversityCoords(
+      draftProperty.universityName,
+      draftProperty.universityId
+    );
+  }, [draftProperty.universityId, draftProperty.universityName, universities]);
+
+  const effectivePinCoord = useMemo(() => {
+    if (
+      draftProperty.latitud !== undefined &&
+      draftProperty.longitud !== undefined &&
+      Number.isFinite(draftProperty.latitud) &&
+      Number.isFinite(draftProperty.longitud)
+    ) {
+      return {
+        latitud: draftProperty.latitud,
+        longitud: draftProperty.longitud,
+      };
+    }
+    return unprojectMapToLatLng(
+      {
+        leftPercent: draftProperty.pin[0],
+        topPercent: draftProperty.pin[1],
+      },
+      selectedUniCoord,
+      {
+        viewportWidth: mapSize.width,
+        viewportHeight: mapSize.height,
+      }
+    );
+  }, [
+    draftProperty.latitud,
+    draftProperty.longitud,
+    draftProperty.pin,
+    mapSize.height,
+    mapSize.width,
+    selectedUniCoord,
+  ]);
+
+  const effectiveDistanceKm = useMemo(
+    () =>
+      calculateDistanceKm(
+        effectivePinCoord.latitud,
+        effectivePinCoord.longitud,
+        selectedUniCoord.latitud,
+        selectedUniCoord.longitud
+      ),
+    [effectivePinCoord, selectedUniCoord]
+  );
+
   useEffect(() => {
     if (!UUID_REGEX.test(draftProperty.universityId) && realUniversities.length > 0) {
       const firstReal = realUniversities[0];
-      setDraftProperty((prev) => ({
-        ...prev,
-        universityId: firstReal.id,
-        universityName: firstReal.nombreYCampus,
-      }));
+      const nextUniCoord = {
+        latitud: firstReal.latitud,
+        longitud: firstReal.longitud,
+      };
+      setDraftProperty((prev) => {
+        const nextPinCoord = unprojectMapToLatLng(
+          { leftPercent: prev.pin[0], topPercent: prev.pin[1] },
+          nextUniCoord,
+          { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+        );
+        return {
+          ...prev,
+          universityId: firstReal.id,
+          universityName: firstReal.nombreYCampus,
+          latitud: nextPinCoord.latitud,
+          longitud: nextPinCoord.longitud,
+          km: calculateDistanceKm(
+            nextPinCoord.latitud,
+            nextPinCoord.longitud,
+            nextUniCoord.latitud,
+            nextUniCoord.longitud
+          ),
+        };
+      });
     }
-  }, [draftProperty.universityId, realUniversities, setDraftProperty]);
+  }, [
+    draftProperty.universityId,
+    mapSize.height,
+    mapSize.width,
+    realUniversities,
+    setDraftProperty,
+  ]);
 
   const handleMapLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -618,25 +701,62 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
     }
   };
 
-  const handleSelectPinFromTap = (x: number, y: number) => {
-    const left = Math.max(8, Math.min(92, Math.round((x / mapSize.width) * 100)));
-    const top = Math.max(12, Math.min(88, Math.round((y / mapSize.height) * 100)));
-    const pin: [number, number] = [left, top];
+  const handleTapMapCoordinate = (event: CampusMapTapEvent) => {
+    const clampedLeft = Math.max(4, Math.min(96, Number(event.leftPercent.toFixed(2))));
+    const clampedTop = Math.max(6, Math.min(94, Number(event.topPercent.toFixed(2))));
     setDraftProperty((prev) => ({
       ...prev,
-      pin,
-      km: kmFromPin(pin),
+      pin: [clampedLeft, clampedTop],
+      latitud: event.latitud,
+      longitud: event.longitud,
+      km: event.kmFromCampus,
+    }));
+  };
+
+  const handleSelectPinFromTap = (x: number, y: number) => {
+    const left = Math.max(4, Math.min(96, Number(((x / mapSize.width) * 100).toFixed(2))));
+    const top = Math.max(6, Math.min(94, Number(((y / mapSize.height) * 100).toFixed(2))));
+    const coord = unprojectMapToLatLng(
+      { leftPercent: left, topPercent: top },
+      selectedUniCoord,
+      { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+    );
+    const km = calculateDistanceKm(
+      coord.latitud,
+      coord.longitud,
+      selectedUniCoord.latitud,
+      selectedUniCoord.longitud
+    );
+    setDraftProperty((prev) => ({
+      ...prev,
+      pin: [left, top],
+      latitud: coord.latitud,
+      longitud: coord.longitud,
+      km,
     }));
   };
 
   const handlePickSampleAddress = (sample: { label: string; pin: [number, number] }) => {
     const [, maybeColonia] = sample.label.split(",");
+    const coord = unprojectMapToLatLng(
+      { leftPercent: sample.pin[0], topPercent: sample.pin[1] },
+      selectedUniCoord,
+      { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+    );
+    const km = calculateDistanceKm(
+      coord.latitud,
+      coord.longitud,
+      selectedUniCoord.latitud,
+      selectedUniCoord.longitud
+    );
     setDraftProperty((prev) => ({
       ...prev,
       address: sample.label,
       colonia: (maybeColonia ?? "Centro").trim(),
       pin: sample.pin,
-      km: kmFromPin(sample.pin),
+      latitud: coord.latitud,
+      longitud: coord.longitud,
+      km,
     }));
     setFieldErrors((prev) => ({ ...prev, address: "", colonia: "" }));
   };
@@ -747,8 +867,8 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
     setErrorMsg(null);
     setLoading(true);
     try {
-      const lat = Number((20.056 + (draftProperty.pin[1] - 50) * 0.0004).toFixed(6));
-      const lng = Number((-99.342 + (draftProperty.pin[0] - 50) * 0.0004).toFixed(6));
+      const lat = effectivePinCoord.latitud;
+      const lng = effectivePinCoord.longitud;
       const res = await authApi.crearPropiedad({
         nombre: name,
         direccion: address,
@@ -765,6 +885,9 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
         id: res.id,
         universityId: effectiveUniId,
         colonia,
+        latitud: lat,
+        longitud: lng,
+        km: effectiveDistanceKm,
       }));
       navigation.navigate("PublishUnit");
     } catch (err) {
@@ -931,21 +1054,28 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
 
         <Field
           label="Ubicación aproximada en el mapa"
-          hint={`Toca el mapa para mover el pin · ${kmText(draftProperty.km)} (${travelText(draftProperty.km)})`}
+          hint={`Toca el mapa para mover el pin · ${kmText(effectiveDistanceKm)} (${travelText(effectiveDistanceKm)})`}
         >
-          <Pressable onLayout={handleMapLayout} onPress={(e) => handleSelectPinFromTap(e.nativeEvent.locationX, e.nativeEvent.locationY)}>
-            <CampusMap university={draftProperty.universityName} height={196}>
-              <View
-                style={[
-                  styles.propertyPin,
-                  {
-                    left: `${draftProperty.pin[0]}%`,
-                    top: `${draftProperty.pin[1]}%`,
-                  },
-                ]}
+          <Pressable
+            onLayout={handleMapLayout}
+            onPress={(e) =>
+              handleSelectPinFromTap(e.nativeEvent.locationX, e.nativeEvent.locationY)
+            }
+          >
+            <CampusMap
+              university={draftProperty.universityName}
+              centerCoord={selectedUniCoord}
+              onTapCoordinate={handleTapMapCoordinate}
+              height={196}
+            >
+              <CampusMapGeoPin
+                latitud={effectivePinCoord.latitud}
+                longitud={effectivePinCoord.longitud}
               >
-                <Icon name="pin" size={16} color={colors.white} />
-              </View>
+                <View style={styles.propertyPin}>
+                  <Icon name="pin" size={16} color={colors.white} />
+                </View>
+              </CampusMapGeoPin>
             </CampusMap>
           </Pressable>
         </Field>
@@ -966,11 +1096,30 @@ export const PublishPropertyScreen: React.FC<PublishPropertyProps> = ({ navigati
                     key={u.id}
                     accessibilityRole="button"
                     onPress={() => {
-                      setDraftProperty((prev) => ({
-                        ...prev,
-                        universityId: u.id,
-                        universityName: u.nombreYCampus,
-                      }));
+                      const nextUniCoord = {
+                        latitud: u.latitud,
+                        longitud: u.longitud,
+                      };
+                      setDraftProperty((prev) => {
+                        const nextCoord = unprojectMapToLatLng(
+                          { leftPercent: prev.pin[0], topPercent: prev.pin[1] },
+                          nextUniCoord,
+                          { viewportWidth: mapSize.width, viewportHeight: mapSize.height }
+                        );
+                        return {
+                          ...prev,
+                          universityId: u.id,
+                          universityName: u.nombreYCampus,
+                          latitud: nextCoord.latitud,
+                          longitud: nextCoord.longitud,
+                          km: calculateDistanceKm(
+                            nextCoord.latitud,
+                            nextCoord.longitud,
+                            nextUniCoord.latitud,
+                            nextUniCoord.longitud
+                          ),
+                        };
+                      });
                       if (fieldErrors.universityId)
                         setFieldErrors((prev) => ({ ...prev, universityId: "" }));
                     }}
@@ -2817,7 +2966,6 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   propertyPin: {
-    position: "absolute",
     marginLeft: -16,
     marginTop: -16,
     width: 32,

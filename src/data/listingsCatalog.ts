@@ -20,6 +20,16 @@ import {
   type UniversidadResumenResponse,
 } from "../services/authApi";
 import { sessionStorage } from "../services/sessionStorage";
+import {
+  calculateDistanceKm,
+  DEFAULT_UTTT_COORD,
+  type GeoCoord,
+  type MapProjectionOptions,
+  projectLatLngToMap,
+  unprojectMapToLatLng,
+} from "../utils/geoMap";
+
+export { calculateDistanceKm, projectLatLngToMap, unprojectMapToLatLng };
 
 export type ListingPhoto = number | string;
 
@@ -61,6 +71,8 @@ export interface ListingItem {
   availableFrom: string;
   contract: string;
   pin: [number, number]; // coordenadas porcentuales [left%, top%] sobre CampusMap
+  latitud?: number;
+  longitud?: number;
   zone: string;
   rules: string;
   address?: string;
@@ -115,28 +127,58 @@ export function resolveUniversityCoords(
 ): { latitud: number; longitud: number } {
   const normalized = `${nombreYCampus} ${id}`.toLowerCase();
   if (normalized.includes("uttt") || normalized.includes("tula")) {
-    return { latitud: 20.056, longitud: -99.342 };
+    return { latitud: 20.00921, longitud: -99.34279 };
   }
   if (normalized.includes("buap")) {
-    return { latitud: 19.0005, longitud: -98.2016 };
+    return { latitud: 19.00434, longitud: -98.2017 };
   }
   if (normalized.includes("udlap") || normalized.includes("cholula")) {
-    return { latitud: 19.0544, longitud: -98.2833 };
+    return { latitud: 19.0543, longitud: -98.2837 };
   }
-  if (normalized.includes("tec") || normalized.includes("itesm")) {
-    return { latitud: 19.0185, longitud: -98.2422 };
+  if (normalized.includes("monterrey") || normalized.includes("itesm")) {
+    return { latitud: 19.01815, longitud: -98.24113 };
   }
   if (normalized.includes("upaep")) {
-    return { latitud: 19.0484, longitud: -98.2152 };
+    return { latitud: 19.0485, longitud: -98.2163 };
   }
   if (normalized.includes("unam")) {
-    return { latitud: 19.3319, longitud: -99.1844 };
+    return { latitud: 19.32889, longitud: -99.18722 };
   }
-  if (normalized.includes("uaeh") || normalized.includes("pachuca")) {
-    return { latitud: 20.0953, longitud: -98.7115 };
+  if (normalized.includes("uaeh") || normalized.includes("pachuca") && normalized.includes("autónoma")) {
+    return { latitud: 20.09521, longitud: -98.71388 };
   }
-  if (normalized.includes("ipn")) {
-    return { latitud: 19.5008, longitud: -99.1394 };
+  if (
+    normalized.includes("politécnica de pachuca") ||
+    normalized.includes("upp") ||
+    normalized.includes("zempoala")
+  ) {
+    return { latitud: 19.97981, longitud: -98.68467 };
+  }
+  if (
+    normalized.includes("politécnica metropolitana") ||
+    normalized.includes("upmh") ||
+    normalized.includes("tolcayuca")
+  ) {
+    return { latitud: 19.94574, longitud: -98.88987 };
+  }
+  if (
+    normalized.includes("tecnológico de pachuca") ||
+    normalized.includes("itp")
+  ) {
+    return { latitud: 20.08406, longitud: -98.77505 };
+  }
+  if (
+    normalized.includes("itsoeh") ||
+    normalized.includes("occidente del estado de hidalgo") ||
+    normalized.includes("mixquiahuala")
+  ) {
+    return { latitud: 20.20551, longitud: -99.22178 };
+  }
+  if (normalized.includes("pachuca")) {
+    return { latitud: 20.09521, longitud: -98.71388 };
+  }
+  if (normalized.includes("ipn") || normalized.includes("zacatenco")) {
+    return { latitud: 19.5019, longitud: -99.14021 };
   }
 
   let hash = 0;
@@ -146,8 +188,8 @@ export function resolveUniversityCoords(
   const dLat = ((hash % 100) - 50) * 0.00025;
   const dLng = ((Math.floor(hash / 100) % 100) - 50) * 0.00025;
   return {
-    latitud: Number((20.056 + dLat).toFixed(6)),
-    longitud: Number((-99.342 + dLng).toFixed(6)),
+    latitud: Number((DEFAULT_UTTT_COORD.latitud + dLat).toFixed(6)),
+    longitud: Number((DEFAULT_UTTT_COORD.longitud + dLng).toFixed(6)),
   };
 }
 
@@ -159,8 +201,8 @@ export const REFERENCE_UNIVERSITIES: UniversityCatalogItem[] = [
     nombre: "Universidad Tecnológica de Tula-Tepeji",
     ciudad: "Tula de Allende, Hgo.",
     activa: true,
-    latitud: 20.056,
-    longitud: -99.342,
+    latitud: 20.00921,
+    longitud: -99.34279,
   },
   {
     id: "buap",
@@ -169,8 +211,8 @@ export const REFERENCE_UNIVERSITIES: UniversityCatalogItem[] = [
     nombre: "Benemérita Universidad Autónoma de Puebla",
     ciudad: "Puebla, Pue.",
     activa: true,
-    latitud: 19.0005,
-    longitud: -98.2016,
+    latitud: 19.00434,
+    longitud: -98.2017,
   },
   {
     id: "udlap",
@@ -179,8 +221,8 @@ export const REFERENCE_UNIVERSITIES: UniversityCatalogItem[] = [
     nombre: "Universidad de las Américas Puebla",
     ciudad: "San Andrés Cholula, Pue.",
     activa: true,
-    latitud: 19.0544,
-    longitud: -98.2833,
+    latitud: 19.0543,
+    longitud: -98.2837,
   },
   {
     id: "itesm-pue",
@@ -189,8 +231,8 @@ export const REFERENCE_UNIVERSITIES: UniversityCatalogItem[] = [
     nombre: "Tecnológico de Monterrey · Campus Puebla",
     ciudad: "Puebla, Pue.",
     activa: true,
-    latitud: 19.0185,
-    longitud: -98.2422,
+    latitud: 19.01815,
+    longitud: -98.24113,
   },
   {
     id: "upaep",
@@ -199,8 +241,8 @@ export const REFERENCE_UNIVERSITIES: UniversityCatalogItem[] = [
     nombre: "Universidad Popular Autónoma del Estado de Puebla",
     ciudad: "Puebla, Pue.",
     activa: true,
-    latitud: 19.0484,
-    longitud: -98.2152,
+    latitud: 19.0485,
+    longitud: -98.2163,
   },
   {
     id: "unam",
@@ -209,8 +251,8 @@ export const REFERENCE_UNIVERSITIES: UniversityCatalogItem[] = [
     nombre: "Universidad Nacional Autónoma de México · CU",
     ciudad: "Ciudad de México",
     activa: true,
-    latitud: 19.3319,
-    longitud: -99.1844,
+    latitud: 19.32889,
+    longitud: -99.18722,
   },
 ];
 
@@ -239,6 +281,18 @@ export function mapUniversidadResumenToItem(
   } else if (normalized.includes("autónoma del estado de hidalgo") || normalized.includes("uaeh")) {
     siglas = "UAEH";
     if (!ciudad) ciudad = "Pachuca, Hgo.";
+  } else if (normalized.includes("tecnológico de pachuca") || normalized.includes("(itp)")) {
+    siglas = "ITP";
+    if (!ciudad) ciudad = "Pachuca, Hgo.";
+  } else if (normalized.includes("occidente del estado de hidalgo") || normalized.includes("itsoeh")) {
+    siglas = "ITSOEH";
+    if (!ciudad) ciudad = "Mixquiahuala, Hgo.";
+  } else if (normalized.includes("politécnica de pachuca") || normalized.includes("(upp)")) {
+    siglas = "UPP";
+    if (!ciudad) ciudad = "Zempoala, Hgo.";
+  } else if (normalized.includes("politécnica metropolitana") || normalized.includes("upmh")) {
+    siglas = "UPMH";
+    if (!ciudad) ciudad = "Tolcayuca, Hgo.";
   } else if (normalized.includes("politécnico nacional") || normalized.includes("ipn")) {
     siglas = "IPN";
     if (!ciudad) ciudad = "Ciudad de México";
@@ -302,6 +356,8 @@ export const REFERENCE_LISTINGS: ListingItem[] = [
     availableFrom: "2026-12-01",
     contract: "Contrato por escrito",
     pin: [24, 62],
+    latitud: 20.0138,
+    longitud: -99.3458,
     address: "Av. Universidad 120, Col. Universidad",
     zone: "Transporte a 2 calles; supermercado a 5 minutos; cobertura de internet en la zona.",
     rules:
@@ -347,6 +403,8 @@ export const REFERENCE_LISTINGS: ListingItem[] = [
     availableFrom: "2026-11-15",
     contract: "Contrato por escrito",
     pin: [16, 22],
+    latitud: 20.0285,
+    longitud: -99.3532,
     address: "Los Pinos 18, Col. Los Pinos",
     zone: "Parada de transporte público a 2 calles y tienda de abarrotes enfrente.",
     rules: "Ambiente tranquilo de estudio. Visitas permitidas hasta las 21:00.",
@@ -389,6 +447,8 @@ export const REFERENCE_LISTINGS: ListingItem[] = [
     availableFrom: "2026-11-05",
     contract: "Acuerdo simple",
     pin: [60, 52],
+    latitud: 20.0068,
+    longitud: -99.3398,
     address: "Calle Hidalgo 45, Centro",
     zone: "A 5 minutos caminando de la puerta principal del campus. Farmacia y papelería a 1 cuadra.",
     rules: "No mascotas grandes. Respetar horarios de estudio entre semana.",
@@ -433,6 +493,8 @@ export const REFERENCE_LISTINGS: ListingItem[] = [
     availableFrom: "2026-11-03",
     contract: "Acuerdo simple",
     pin: [32, 72],
+    latitud: 20.0012,
+    longitud: -99.349,
     address: "Privada Jacarandas 7, Col. Las Flores",
     zone: "Zona segura con lavandería y cocina económica a 3 calles.",
     rules: "Aseo rotativo de cocina cada domingo. Cero fiestas entre semana.",
@@ -471,6 +533,8 @@ export const REFERENCE_LISTINGS: ListingItem[] = [
     availableFrom: "2026-12-15",
     contract: "Contrato por escrito",
     pin: [68, 30],
+    latitud: 20.0235,
+    longitud: -99.3348,
     address: "Calle Morelos 15, Centro",
     zone: "Elevador, vigilancia en acceso principal y transporte directo al campus.",
     rules: "Se entrega copia de reglamento interno al firmar contrato.",
@@ -502,6 +566,8 @@ export const REFERENCE_LISTINGS: ListingItem[] = [
     availableFrom: "2026-11-10",
     contract: "Acuerdo simple",
     pin: [10, 48],
+    latitud: 19.985,
+    longitud: -99.3595,
     address: "Blvd. Tula-Tepeji 400, Col. El Llano",
     zone: "Ruta directa de transporte cada 10 minutos.",
     rules: "Respetar las áreas compartidas y horarios nocturnos.",
@@ -541,10 +607,22 @@ export const travelText = (km: number): string =>
     ? `${Math.max(2, Math.round(km * 12))} min caminando`
     : `${Math.round(km * 4 + 4)} min en transporte`;
 
-export const kmFromPin = (pin: [number, number]): number => {
-  const dx = (pin[0] - 53) * 3.4;
-  const dy = (pin[1] - 38) * 2.8;
-  return Math.max(0.2, Math.round((Math.sqrt(dx * dx + dy * dy) / 340) * 16) / 10);
+export const kmFromPin = (
+  pin: [number, number],
+  center: GeoCoord = DEFAULT_UTTT_COORD,
+  options?: MapProjectionOptions
+): number => {
+  const coord = unprojectMapToLatLng(
+    { leftPercent: pin[0], topPercent: pin[1] },
+    center,
+    options
+  );
+  return calculateDistanceKm(
+    center.latitud,
+    center.longitud,
+    coord.latitud,
+    coord.longitud
+  );
 };
 
 export const initialsOf = (name: string): string =>
@@ -684,24 +762,37 @@ export function toModalidadServicioEnum(included: boolean): ModalidadServicioUni
 
 export function mapTarjetaResponseToListing(
   dto: UnidadTarjetaResponse,
-  index = 0
+  index = 0,
+  coords?: GeoCoord | null,
+  campusCoord?: GeoCoord | null
 ): ListingItem {
-  const km = Number(dto.distanciaKm ?? 0.8);
+  const hasRealCoords =
+    coords != null &&
+    Number.isFinite(coords.latitud) &&
+    Number.isFinite(coords.longitud);
+  const km =
+    hasRealCoords && campusCoord
+      ? calculateDistanceKm(
+          coords.latitud,
+          coords.longitud,
+          campusCoord.latitud,
+          campusCoord.longitud
+        )
+      : Number(dto.distanciaKm ?? 0);
   const typeLabel = TIPO_UNIDAD_TO_UI[dto.tipoUnidad] ?? "Habitación";
-  const pinPalette: [number, number][] = [
-    [24, 62],
-    [16, 22],
-    [60, 52],
-    [32, 72],
-    [68, 30],
-    [12, 48],
-  ];
+  const projectedPin =
+    hasRealCoords && campusCoord
+      ? projectLatLngToMap(coords, campusCoord)
+      : null;
   return {
     id: dto.id,
     title: `${typeLabel} cerca de tu universidad`,
     name: `${typeLabel} #${dto.id.slice(0, 6)}`,
     price: Number(dto.precioMensualMxn),
-    distance: dto.tiempoTraslado || travelText(km),
+    distance:
+      hasRealCoords && campusCoord
+        ? travelText(km)
+        : dto.tiempoTraslado || travelText(km),
     km,
     type: "Individual",
     photo: dto.fotoPrincipalUrl || DEFAULT_PHOTOS[index % DEFAULT_PHOTOS.length],
@@ -720,7 +811,11 @@ export function mapTarjetaResponseToListing(
     minTerm: "Semestre",
     availableFrom: "2026-11-15",
     contract: "Contrato por escrito",
-    pin: pinPalette[index % pinPalette.length],
+    pin: projectedPin
+      ? [projectedPin.leftPercent, projectedPin.topPercent]
+      : [50, 50],
+    latitud: hasRealCoords ? coords.latitud : undefined,
+    longitud: hasRealCoords ? coords.longitud : undefined,
     zone: "Cerca de tu campus universitario",
     rules: "Respetar horarios de descanso y áreas comunes.",
     services: DEFAULT_SERVICES,
@@ -731,9 +826,20 @@ export function mapTarjetaResponseToListing(
 
 export function mapFichaResponseToListing(
   dto: UnidadFichaResponse,
-  existing?: ListingItem
+  existing?: ListingItem,
+  campusCoord?: GeoCoord | null
 ): ListingItem {
-  const km = Number(dto.distanciaKm ?? existing?.km ?? 0.8);
+  const lat = existing?.latitud;
+  const lng = existing?.longitud;
+  const hasRealCoords =
+    lat !== undefined &&
+    lng !== undefined &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng);
+  const km =
+    hasRealCoords && campusCoord
+      ? calculateDistanceKm(lat, lng, campusCoord.latitud, campusCoord.longitud)
+      : Number(dto.distanciaKm ?? existing?.km ?? 0);
   const gallery: ListingPhoto[] =
     dto.galeriaFotos.length > 0
       ? dto.galeriaFotos

@@ -22,6 +22,7 @@ import { ListingCard } from "../components/ListingCard";
 import {
   Button,
   CampusMap,
+  CampusMapGeoPin,
   Choice,
   Field,
   Icon,
@@ -48,15 +49,25 @@ import {
 import { SelectedUniversity, useAuth } from "../context/AuthContext";
 import {
   ACCOUNT_LABEL_TO_UI,
+  calculateDistanceKm,
   getListingImageSource,
   initialsOf,
   kmText,
   type ListingItem,
   mapTarjetaResponseToListing,
   money,
+  resolveUniversityCoords,
   toParaQuienEnum,
+  travelText,
   type UniversityCatalogItem,
+  unprojectMapToLatLng,
 } from "../data/listingsCatalog";
+import {
+  DEFAULT_UTTT_COORD,
+  type GeoCoord,
+  type MapProjectionOptions,
+  projectLatLngToMap,
+} from "../utils/geoMap";
 import {
   ApiError,
   authApi,
@@ -78,22 +89,15 @@ const UUID_REGEX =
 export function latLngToMapPercent(
   latitud: number,
   longitud: number,
-  index = 0
+  center: GeoCoord = DEFAULT_UTTT_COORD,
+  options?: MapProjectionOptions
 ): [number, number] {
-  const rawLeft = Math.round(50 + (longitud - -99.342) / 0.0004);
-  const rawTop = Math.round(50 + (latitud - 20.056) / 0.0004);
-  if (rawLeft >= 12 && rawLeft <= 86 && rawTop >= 14 && rawTop <= 84) {
-    return [rawLeft, rawTop];
-  }
-  const fallbackPositions: [number, number][] = [
-    [28, 36],
-    [64, 32],
-    [42, 66],
-    [72, 62],
-    [24, 70],
-    [56, 46],
-  ];
-  return fallbackPositions[Math.abs(index) % fallbackPositions.length];
+  const projected = projectLatLngToMap(
+    { latitud, longitud },
+    center,
+    options
+  );
+  return [projected.leftPercent, projected.topPercent];
 }
 
 type FirstEntryProps = NativeStackScreenProps<
@@ -979,11 +983,88 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     }
   };
 
+  const activeUniversity = selectedUniversity ?? {
+    id: universities[0]?.id ?? "uttt",
+    siglas: universities[0]?.siglas ?? "UTTT",
+    nombre: universities[0]?.nombre ?? "Universidad Tecnológica de Tula-Tepeji",
+    ciudad: universities[0]?.ciudad ?? "Tula de Allende, Hgo.",
+  };
+
+  const activeUniCoord: GeoCoord = useMemo(() => {
+    const found = universities.find((u) => u.id === activeUniversity.id);
+    if (found) {
+      return { latitud: found.latitud, longitud: found.longitud };
+    }
+    return resolveUniversityCoords(activeUniversity.nombre, activeUniversity.id);
+  }, [activeUniversity.id, activeUniversity.nombre, universities]);
+
+  const mapPinById = useMemo(
+    () => new Map(mapPins.map((p) => [p.id, p])),
+    [mapPins]
+  );
+
+  const enrichListingWithRealDistance = useCallback(
+    (item: ListingItem): ListingItem => {
+      const serverPin = mapPinById.get(item.id);
+      const lat =
+        serverPin?.latitud ??
+        item.latitud ??
+        (!item.isFromBackend
+          ? unprojectMapToLatLng(
+              { leftPercent: item.pin[0], topPercent: item.pin[1] },
+              activeUniCoord
+            ).latitud
+          : undefined);
+      const lng =
+        serverPin?.longitud ??
+        item.longitud ??
+        (!item.isFromBackend
+          ? unprojectMapToLatLng(
+              { leftPercent: item.pin[0], topPercent: item.pin[1] },
+              activeUniCoord
+            ).longitud
+          : undefined);
+
+      if (
+        lat !== undefined &&
+        lng !== undefined &&
+        Number.isFinite(lat) &&
+        Number.isFinite(lng)
+      ) {
+        const realKm = calculateDistanceKm(
+          lat,
+          lng,
+          activeUniCoord.latitud,
+          activeUniCoord.longitud
+        );
+        const projected = projectLatLngToMap(
+          { latitud: lat, longitud: lng },
+          activeUniCoord
+        );
+        return {
+          ...item,
+          latitud: lat,
+          longitud: lng,
+          km: realKm,
+          distance: travelText(realKm),
+          pin: [projected.leftPercent, projected.topPercent],
+        };
+      }
+      return item;
+    },
+    [activeUniCoord, mapPinById]
+  );
+
+  const resolvedListings = useMemo(
+    () => listings.map(enrichListingWithRealDistance),
+    [enrichListingWithRealDistance, listings]
+  );
+
   const handleSelectPin = async (unitId: string, fallbackIndex = 0) => {
     collapseUniversityDropdown();
     setSelectedPinId(unitId);
 
-    const localMatch = listings.find((item) => item.id === unitId);
+    const localMatch = resolvedListings.find((item) => item.id === unitId);
     if (localMatch) {
       setSelectedPinCardListing(localMatch);
     }
@@ -992,7 +1073,18 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       setLoadingPinCard(true);
       try {
         const cardDto = await authApi.obtenerTarjetaUnidad(unitId);
-        const mapped = mapTarjetaResponseToListing(cardDto, fallbackIndex);
+        const pin = mapPinById.get(unitId);
+        const itemCoord = pin
+          ? { latitud: pin.latitud, longitud: pin.longitud }
+          : localMatch?.latitud !== undefined && localMatch?.longitud !== undefined
+            ? { latitud: localMatch.latitud, longitud: localMatch.longitud }
+            : null;
+        const mapped = mapTarjetaResponseToListing(
+          cardDto,
+          fallbackIndex,
+          itemCoord,
+          activeUniCoord
+        );
         setSelectedPinCardListing(mapped);
       } catch {
         // Conserva la coincidencia local si falla la red
@@ -1055,7 +1147,13 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
         pageSize: 10,
       });
       const mapped = (Array.isArray(res.resultados) ? res.resultados : [])
-        .map((dto, idx) => mapTarjetaResponseToListing(dto, idx))
+        .map((dto, idx) => {
+          const pin = mapPinById.get(dto.id);
+          const itemCoord = pin
+            ? { latitud: pin.latitud, longitud: pin.longitud }
+            : null;
+          return mapTarjetaResponseToListing(dto, idx, itemCoord, activeUniCoord);
+        })
         .filter((item) => item.status !== "Ocupada");
       setAiSummary(res.resumen);
       setAiResults(mapped);
@@ -1121,7 +1219,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     (genderFilter !== "Todos" ? 1 : 0);
 
   const filteredListings = useMemo(() => {
-    const copy = listings.filter((item) => {
+    const copy = resolvedListings.filter((item) => {
       if (item.status === "Ocupada") return false;
       if (maxPrice > 0 && item.price > maxPrice) return false;
       if (maxKm > 0 && item.km > maxKm) return false;
@@ -1139,33 +1237,38 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     return copy;
   }, [
     genderFilter,
-    listings,
+    resolvedListings,
     maxKm,
     maxPrice,
     occupancyFilter,
     sortBy,
   ]);
 
+  const resolvedAiResults = useMemo(
+    () => (aiResults ? aiResults.map(enrichListingWithRealDistance) : null),
+    [aiResults, enrichListingWithRealDistance]
+  );
+
   const displayedListings = useMemo(() => {
-    if (!aiResults) return filteredListings;
+    if (!resolvedAiResults) return filteredListings;
     if (sortBy === "Menor precio") {
-      return [...aiResults].sort((a, b) => a.price - b.price);
+      return [...resolvedAiResults].sort((a, b) => a.price - b.price);
     }
     if (sortBy === "Más cerca") {
-      return [...aiResults].sort((a, b) => a.km - b.km);
+      return [...resolvedAiResults].sort((a, b) => a.km - b.km);
     }
-    return aiResults;
-  }, [aiResults, filteredListings, sortBy]);
+    return resolvedAiResults;
+  }, [resolvedAiResults, filteredListings, sortBy]);
 
   const aiPartialMatches = useMemo(() => {
-    if (aiResults === null || aiResults.length > 0) return [];
-    return rankPartialAiMatches(listings, aiLastFilters, aiQuery);
-  }, [aiLastFilters, aiQuery, aiResults, listings]);
+    if (resolvedAiResults === null || resolvedAiResults.length > 0) return [];
+    return rankPartialAiMatches(resolvedListings, aiLastFilters, aiQuery);
+  }, [aiLastFilters, aiQuery, resolvedAiResults, resolvedListings]);
   const selectedPinListing: ListingItem | undefined =
     (selectedPinCardListing &&
     selectedPinCardListing.id === selectedPinId &&
     displayedListings.some((item) => item.id === selectedPinCardListing.id)
-      ? selectedPinCardListing
+      ? enrichListingWithRealDistance(selectedPinCardListing)
       : undefined) ??
     displayedListings.find((item) => item.id === selectedPinId) ??
     displayedListings[0];
@@ -1797,10 +1900,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
       selectedUniversity?.nombre ||
       filteredUnis[0]?.nombreYCampus ||
       "UTTT · Campus Tula-Tepeji";
-    const previewCoord = filteredUnis[0] ?? {
-      latitud: 20.056,
-      longitud: -99.342,
-    };
+    const previewCoord = filteredUnis[0] ?? DEFAULT_UTTT_COORD;
 
     return (
       <View style={styles.screen}>
@@ -1898,12 +1998,6 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
     : profile?.etiquetaCuenta
     ? ACCOUNT_LABEL_TO_UI[profile.etiquetaCuenta]
     : "Usuario UniHome";
-  const activeUniversity = selectedUniversity ?? {
-    id: universities[0]?.id ?? "uttt",
-    siglas: universities[0]?.siglas ?? "UTTT",
-    nombre: universities[0]?.nombre ?? "Universidad Tecnológica de Tula-Tepeji",
-    ciudad: universities[0]?.ciudad ?? "Tula de Allende, Hgo.",
-  };
 
   const handleOpenListing = (unitId: string) => {
     if (isGuest) {
@@ -2397,12 +2491,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                   university={activeUniversity.nombre}
                   height={316}
                   onMapInteract={collapseUniversityDropdown}
-                  centerCoord={
-                    universities.find((u) => u.id === activeUniversity.id) ?? {
-                      latitud: 20.056,
-                      longitud: -99.342,
-                    }
-                  }
+                  centerCoord={activeUniCoord}
                   universityMarkers={universities
                     .filter((u) => u.activa)
                     .map((u) => ({
@@ -2420,76 +2509,85 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                     }
                   }}
                 >
-                  {(aiResults !== null
-                    ? aiResults.map((item) => ({
-                        id: item.id,
-                        price: item.price,
-                        pin: item.pin,
-                      }))
-                    : mapPins.length > 0
-                      ? mapPins.map((pin, idx) => ({
-                          id: pin.id,
-                          price: pin.precioMensualMxn,
-                          pin: latLngToMapPercent(pin.latitud, pin.longitud, idx),
-                        }))
-                      : filteredListings.map((item) => ({
+                  {(resolvedAiResults !== null
+                    ? resolvedAiResults
+                        .filter(
+                          (item) =>
+                            item.latitud !== undefined && item.longitud !== undefined
+                        )
+                        .map((item) => ({
                           id: item.id,
                           price: item.price,
-                          pin: item.pin,
+                          latitud: item.latitud!,
+                          longitud: item.longitud!,
                         }))
+                    : mapPins.length > 0
+                      ? mapPins.map((pin) => ({
+                          id: pin.id,
+                          price: pin.precioMensualMxn,
+                          latitud: pin.latitud,
+                          longitud: pin.longitud,
+                        }))
+                      : filteredListings
+                          .filter(
+                            (item) =>
+                              item.latitud !== undefined && item.longitud !== undefined
+                          )
+                          .map((item) => ({
+                            id: item.id,
+                            price: item.price,
+                            latitud: item.latitud!,
+                            longitud: item.longitud!,
+                          }))
                   ).map((item, idx) => {
                     const isSelected = selectedPinListing?.id === item.id;
                     return (
-                      <Pressable
+                      <CampusMapGeoPin
                         key={item.id}
-                        accessibilityRole="button"
-                        onPress={() => void handleSelectPin(item.id, idx)}
-                        style={[
-                          styles.pricePin,
-                          {
-                            left: `${item.pin[0]}%`,
-                            top: `${item.pin[1]}%`,
-                          },
-                          isSelected ? styles.pricePinActive : null,
-                        ]}
+                        latitud={item.latitud}
+                        longitud={item.longitud}
                       >
-                        <Text
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void handleSelectPin(item.id, idx)}
                           style={[
-                            styles.pricePinText,
-                            isSelected ? styles.pricePinTextActive : null,
+                            styles.pricePin,
+                            isSelected ? styles.pricePinActive : null,
                           ]}
                         >
-                          ${item.price.toLocaleString("en-US")}
-                        </Text>
-                      </Pressable>
+                          <Text
+                            style={[
+                              styles.pricePinText,
+                              isSelected ? styles.pricePinTextActive : null,
+                            ]}
+                          >
+                            ${item.price.toLocaleString("en-US")}
+                          </Text>
+                        </Pressable>
+                      </CampusMapGeoPin>
                     );
                   })}
 
                   {!isGuest && myMapPin ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() =>
-                        navigation.navigate("UnitPreview", { unitId: myMapPin.id })
-                      }
-                      style={[
-                        styles.myPrivatePin,
-                        {
-                          left: `${
-                            latLngToMapPercent(myMapPin.latitud, myMapPin.longitud, 5)[0]
-                          }%`,
-                          top: `${
-                            latLngToMapPercent(myMapPin.latitud, myMapPin.longitud, 5)[1]
-                          }%`,
-                        },
-                      ]}
+                    <CampusMapGeoPin
+                      latitud={myMapPin.latitud}
+                      longitud={myMapPin.longitud}
                     >
-                      <Text style={styles.myPrivatePinBadge} numberOfLines={1}>
-                        {myMapPin.etiqueta}
-                      </Text>
-                      <Text style={styles.myPrivatePinPrice}>
-                        ${myMapPin.precioMensualMxn.toLocaleString("en-US")}
-                      </Text>
-                    </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() =>
+                          navigation.navigate("UnitPreview", { unitId: myMapPin.id })
+                        }
+                        style={styles.myPrivatePin}
+                      >
+                        <Text style={styles.myPrivatePinBadge} numberOfLines={1}>
+                          {myMapPin.etiqueta}
+                        </Text>
+                        <Text style={styles.myPrivatePinPrice}>
+                          ${myMapPin.precioMensualMxn.toLocaleString("en-US")}
+                        </Text>
+                      </Pressable>
+                    </CampusMapGeoPin>
                   ) : null}
 
                   {showMyLocation ? (
@@ -2582,8 +2680,8 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
                       {selectedPinListing.name}
                     </Text>
                     <Text style={styles.mapPreviewMeta} numberOfLines={1}>
-                      {kmText(selectedPinListing.km)} · {selectedPinListing.distance} ·{" "}
-                      {selectedPinListing.gender}
+                      {kmText(selectedPinListing.km)} de {activeUniversity.siglas} ·{" "}
+                      {selectedPinListing.distance} · {selectedPinListing.gender}
                     </Text>
                     <Text style={styles.mapPreviewCta}>Ver detalle completo →</Text>
                   </View>
@@ -2592,7 +2690,7 @@ export const FirstEntryScreen: React.FC<FirstEntryProps> = ({ navigation, route 
             </View>
           ) : (
             <View>
-              {(aiResults ?? filteredListings).map((item) => (
+              {(resolvedAiResults ?? filteredListings).map((item) => (
                 <ListingCard
                   key={item.id}
                   item={item}
@@ -4874,7 +4972,6 @@ const styles = StyleSheet.create({
     color: colors.coralDark,
   },
   pricePin: {
-    position: "absolute",
     marginLeft: -28,
     marginTop: -14,
     borderRadius: 999,
@@ -5161,7 +5258,6 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
   myPrivatePin: {
-    position: "absolute",
     marginLeft: -42,
     marginTop: -22,
     borderRadius: 12,
